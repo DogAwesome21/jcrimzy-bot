@@ -28,5 +28,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/jcrimzy-bot:latest
-            ghcr.io/${{ github.repository_owner }}/jcrimzy-bot:${{ github.sha }}
+            ghcr.io/dogawesome21/jcrimzy-bot:latest
+            ghcr.io/dogawesome21/jcrimzy-bot:${{ github.sha }}

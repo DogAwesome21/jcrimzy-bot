@@ -1431,7 +1431,7 @@ function createGamblingModule({
       normalizeSettings(guildClone.settings, baseDefaults)
     );
 
-    if (interaction.channelId !== settings.channelId || 1547430482910904360) {
+    if (commandName !== "setchannelgambling" && interaction.channelId !== settings.channelId) {
       await denyOutsideGamblingChannel(interaction, settings);
       return { ok: false };
     }

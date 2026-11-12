@@ -1,6 +1,6 @@
 services:
   discord-bot:
-    image: ghcr.io/DogAwesome21/jcrimzy-bot:latest
+    image: ghcr.io/dogawesome21/jcrimzy-bot:latest
     container_name: discord-bot
     restart: unless-stopped
     env_file:
@@ -9,7 +9,7 @@ services:
       - ./data:/app/data
 
   watchtower:
-    image: containrrr/watchtower
+    image: nickfedor/watchtower
     container_name: watchtower
     restart: unless-stopped
     volumes:

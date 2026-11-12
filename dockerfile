@@ -10,4 +10,5 @@ RUN npm ci --omit=dev
 
 COPY . .
 
-CMD ["npm", "start"]
+CMD ["node", "deploy-commands.js", "--guild", "1437011415478304801"]
+CMD ["node", "index.js"]

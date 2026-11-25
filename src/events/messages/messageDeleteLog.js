@@ -1,9 +1,11 @@
 "use strict";
 
+const config = require("../../config");
 const { sendActionLog } = require("../../services/actionLog");
 const { findMessageDeleter } = require("../../services/auditLog");
 const fmt = require("../../services/logFormat");
 const { messageCache } = require("../../features/logging/messageCache");
+const { alertLogDelete } = require("../../features/alerts/alerts");
 
 const NOT_AVAILABLE = "Not available (the message was sent before the bot could see it)";
 
@@ -14,6 +16,8 @@ module.exports = {
   once: false,
   async execute(client, message) {
     if (!message.guild) return;
+
+    if (message.channelId === config.moderationLogChannelId) alertLogDelete(message);
 
     const cached = messageCache.get(message.id);
     messageCache.delete(message.id);

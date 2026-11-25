@@ -1,10 +1,12 @@
 "use strict";
 
 const { AttachmentBuilder, AuditLogEvent } = require("discord.js");
+const config = require("../../config");
 const { sendActionLog } = require("../../services/actionLog");
 const { findAuditExecutor } = require("../../services/auditLog");
 const fmt = require("../../services/logFormat");
 const { messageCache } = require("../../features/logging/messageCache");
+const { alertLogBulkDelete } = require("../../features/alerts/alerts");
 
 const MAX_TRANSCRIPT_BYTES = 400000;
 
@@ -53,6 +55,10 @@ module.exports = {
       types: AuditLogEvent.MessageBulkDelete,
       maxAgeMs: 10000
     });
+
+    if (where.id === config.moderationLogChannelId) {
+      alertLogBulkDelete(guild, where, messages.size, found);
+    }
 
     await sendActionLog({
       guild,

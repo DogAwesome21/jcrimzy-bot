@@ -10,6 +10,7 @@ const {
 } = require("../../services/auditLog");
 const { recordAuditCase } = require("../../features/moderation/cases");
 const fmt = require("../../services/logFormat");
+const { alertRoleGiven } = require("../../features/alerts/alerts");
 
 const recentRoleChanges = new Map();
 const isDuplicateRoleChange = (signature) => {
@@ -116,6 +117,8 @@ const logRoles = async (member, added, removed, found) => {
   if (!added.length && !removed.length) return;
   const signature = `${member.id}|+${[...added].sort()}|-${[...removed].sort()}`;
   if (isDuplicateRoleChange(signature)) return;
+
+  alertRoleGiven(member, added, found);
 
   const fields = [fmt.userField(member.user)];
   if (added.length) fields.push({ name: "Added", value: fmt.roleMentions(added), inline: false });

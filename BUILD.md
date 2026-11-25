@@ -155,6 +155,18 @@ The only prefix command (`src/features/tickets/partnershipAd.js`, from `messageC
 Partnership manager role inside a partnership ticket, and posts with `allowedMentions: { parse: [] }` so the
 `@everyone` in the text never pings. Keep both rules. The text is the `serverAdvertisement` setting.
 
+## Staff alerts (DMs)
+
+`src/features/alerts/alerts.js` sends a DM to a fixed list of users when a watched role is given, a member is
+unbanned, or a message is deleted (one or in bulk) in the moderation log channel. The calls sit in
+`guildMemberUpdate.js` (inside `logRoles`), `guildBanRemove.js`, `messageDeleteLog.js` and `messageDeleteBulk.js`.
+
+- The recipient user IDs (`RECIPIENT_USER_IDS`) and extra watched role IDs (`EXTRA_WATCHED_ROLE_IDS`) are
+  hardcoded at the top of the file on purpose. The owner does not want them in `.env`, the settings registry or
+  the website. Do not move them.
+- Owner, staff and manager roles are always watched. They are read from `config` when an alert fires.
+- Alerts never throw and are never awaited by the handlers. A failed DM (closed DMs) is logged and skipped.
+
 ## Gambling module
 
 `gambling/module.js` is large on purpose and has its own database and channel setting (`/setchannelgambling`).

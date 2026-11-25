@@ -4,6 +4,7 @@ const { AuditLogEvent } = require("discord.js");
 const { sendActionLog } = require("../../services/actionLog");
 const { recordAuditCase } = require("../../features/moderation/cases");
 const { findAuditExecutor } = require("../../services/auditLog");
+const { alertUnban } = require("../../features/alerts/alerts");
 
 module.exports = {
   name: "guildBanRemove",
@@ -15,6 +16,7 @@ module.exports = {
       targetId: ban.user.id
     });
     recordAuditCase({ type: "unban", user: ban.user, found, botId: client.user.id });
+    alertUnban(ban.guild, ban.user, found);
     await sendActionLog({
       guild: ban.guild,
       type: "unban",

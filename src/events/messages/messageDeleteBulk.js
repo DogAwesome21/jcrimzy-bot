@@ -57,7 +57,7 @@ module.exports = {
     });
 
     if (where.id === config.moderationLogChannelId) {
-      alertLogBulkDelete(guild, where, messages.size, found);
+      alertLogBulkDelete(guild, where, messages, found);
     }
 
     await sendActionLog({

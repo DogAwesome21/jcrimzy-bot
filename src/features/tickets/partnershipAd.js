@@ -11,7 +11,8 @@ const handlePartnershipAdMessage = async (message) => {
 
   const roleId = config.partnershipManagerRoleId;
   const member = message.member || (await message.guild.members.fetch(message.author.id).catch(() => null));
-  if (!roleId || !member || !member.roles.cache.has(roleId)) return false;
+  const allowedRoleIds = roleId ? [roleId, ...config.sudoRoleIds] : [];
+  if (!member || !allowedRoleIds.some((id) => member.roles.cache.has(id))) return false;
 
   try {
     const advertisement = config.serverAdvertisement;

@@ -67,6 +67,7 @@ const isExempt = (message, member) => {
     config.ownerRoleId,
     config.managerRoleId,
     config.staffRoleId,
+    ...config.sudoRoleIds,
     ...config.automodExemptRoleIds
   ];
   if (protectedRoles.some((roleId) => roleId && member.roles.cache.has(roleId))) return true;

@@ -6,19 +6,31 @@ const { memberHasRole } = require("../../utils/discord");
 
 const PARTNERSHIP = "partnership";
 
+const sudoRolesIn = (guild) => config.sudoRoleIds.filter((id) => guild.roles.cache.has(id));
+
 const resolveTicketRoles = async (guild, ticketType) => {
   const partnershipRoleId = config.partnershipManagerRoleId;
   if (ticketType === PARTNERSHIP && partnershipRoleId) {
     const role =
       guild.roles.cache.get(partnershipRoleId) ||
       (await guild.roles.fetch(partnershipRoleId).catch(() => null));
-    if (role) return { access: [partnershipRoleId], ping: partnershipRoleId, restricted: true };
+    if (role) {
+      return {
+        access: [...new Set([partnershipRoleId, ...sudoRolesIn(guild)])],
+        ping: partnershipRoleId,
+        restricted: true
+      };
+    }
     console.warn(
       `The Partnership manager role (${partnershipRoleId}) was not found in the server; ` +
         "partnership tickets use the normal staff roles until it is fixed on the website management panel."
     );
   }
-  return { access: [config.staffRoleId], ping: config.ticketsSupportRoleId, restricted: false };
+  return {
+    access: [...new Set([config.staffRoleId, ...sudoRolesIn(guild)])],
+    ping: config.ticketsSupportRoleId,
+    restricted: false
+  };
 };
 
 const ticketTypeOf = (channelId) => {

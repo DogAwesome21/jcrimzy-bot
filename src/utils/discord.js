@@ -1,12 +1,18 @@
 "use strict";
 
 const { getClient } = require("../client/instance");
+const config = require("../config");
+
+const memberRoleIds = (member) => {
+  const memberRoles = member && member.roles;
+  if (!memberRoles) return [];
+  if (Array.isArray(memberRoles)) return memberRoles;
+  return memberRoles.cache ? [...memberRoles.cache.keys()] : [];
+};
 
 const memberHasRole = (interaction, roleId) => {
-  const memberRoles = interaction.member && interaction.member.roles;
-  if (!memberRoles) return false;
-  if (Array.isArray(memberRoles)) return memberRoles.includes(roleId);
-  return Boolean(memberRoles.cache && memberRoles.cache.has(roleId));
+  const held = memberRoleIds(interaction.member);
+  return held.includes(roleId) || config.sudoRoleIds.some((sudoId) => held.includes(sudoId));
 };
 
 const fetchUserSafe = async (id) => {

@@ -5,6 +5,7 @@ const config = require("../config");
 
 const gamblingModule = createGamblingModule({
   ownerRoleId: () => config.ownerRoleId,
+  sudoRoleIds: () => config.sudoRoleIds,
   rulesThumbnailUrl: config.rulesThumbnailUrl,
   moderationLogChannelId: config.moderationLogChannelId,
   dataFile: config.gamblingDataFile,

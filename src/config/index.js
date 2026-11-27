@@ -7,6 +7,7 @@ require("dotenv").config({ path: path.join(ROOT_DIR, ".env"), quiet: true });
 
 const { BRAND_ICON_ATTACHMENT_URL, BRAND_BANNER_ATTACHMENT_URL } = require("../../brand-assets");
 const settings = require("./settings");
+const { readIdListEnv } = require("./env");
 
 const rawToken = process.env.DISCORD_TOKEN || process.env.TOKEN || process.env.BOT_TOKEN;
 
@@ -15,6 +16,7 @@ const config = {
   DATA_DIR,
   token: rawToken ? rawToken.trim() : null,
   guildId: process.env.GUILD_ID || process.env.DISCORD_GUILD_ID,
+  sudoRoleIds: readIdListEnv("SUDO_ROLE_IDS"),
   welcomeBannerUrl: BRAND_BANNER_ATTACHMENT_URL,
   rulesThumbnailUrl: BRAND_ICON_ATTACHMENT_URL,
   ticketStateFile: path.join(DATA_DIR, "ticket-state.json"),

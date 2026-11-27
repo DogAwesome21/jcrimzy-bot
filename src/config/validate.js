@@ -56,6 +56,15 @@ const validateConfig = (env = process.env, { requireToken = true } = {}) => {
     }
   }
 
+  const sudoEntries = String(env.SUDO_ROLE_IDS || "")
+    .split(/[\s,;]+/)
+    .filter(Boolean);
+  if (sudoEntries.some((value) => !SNOWFLAKE.test(value))) {
+    errors.push(
+      "SUDO_ROLE_IDS has an entry that is not a valid Discord ID (expected digits only, separated by commas)."
+    );
+  }
+
   const numberVariables = [
     "DMBOT_DELAY_SECONDS",
     "DMBOT_MAX_TARGETS",

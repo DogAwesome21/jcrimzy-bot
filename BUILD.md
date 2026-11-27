@@ -155,6 +155,14 @@ The only prefix command (`src/features/tickets/partnershipAd.js`, from `messageC
 Partnership manager role inside a partnership ticket, and posts with `allowedMentions: { parse: [] }` so the
 `@everyone` in the text never pings. Keep both rules. The text is the `serverAdvertisement` setting.
 
+## Sudo roles
+
+`SUDO_ROLE_IDS` in `.env` (comma-separated role IDs, read into `config.sudoRoleIds` in `src/config/index.js`) lists
+roles that pass every role requirement. `memberHasRole` in `src/utils/discord.js` is the single gate, so new
+role checks must use it. Sudo roles are also added to new ticket channels (`ticketRoles.js`), the automod exempt
+list, the Partnership ad check and the gambling admin check. They are not in the settings registry or the
+website on purpose. Discord's own permission checks (Ban Members and similar) are not affected.
+
 ## Staff alerts (DMs)
 
 `src/features/alerts/alerts.js` sends a DM to a fixed list of users when a watched role is given, a member is

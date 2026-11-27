@@ -1276,6 +1276,7 @@ const isAccountOldEnough = (user, minHours) => {
 
 function createGamblingModule({
   ownerRoleId,
+  sudoRoleIds,
   rulesThumbnailUrl,
   moderationLogChannelId,
   dataFile,
@@ -1283,6 +1284,11 @@ function createGamblingModule({
 }) {
 
   const resolveOwnerRoleId = () => (typeof ownerRoleId === "function" ? ownerRoleId() : ownerRoleId);
+  const resolveSudoRoleIds = () => (typeof sudoRoleIds === "function" ? sudoRoleIds() : sudoRoleIds) || [];
+  const hasAdminAccess = (interaction) =>
+    [resolveOwnerRoleId(), ...resolveSudoRoleIds()].some((roleId) =>
+      MEMBER_ROLE_HAS(interaction, roleId)
+    );
   const baseDefaults = {
     channelId: defaultGamblingChannelId || DEFAULT_GAMBLING_CHANNEL_ID,
     logChannelId: moderationLogChannelId || null,
@@ -1436,7 +1442,7 @@ function createGamblingModule({
       return { ok: false };
     }
 
-    if (requireAdmin && !MEMBER_ROLE_HAS(interaction, resolveOwnerRoleId())) {
+    if (requireAdmin && !hasAdminAccess(interaction)) {
       await denyNoAdmin(interaction);
       return { ok: false };
     }
@@ -5020,7 +5026,7 @@ function createGamblingModule({
       }
       if (
         interaction.user.id !== pending.requestedBy ||
-        !MEMBER_ROLE_HAS(interaction, resolveOwnerRoleId())
+        !hasAdminAccess(interaction)
       ) {
         await interaction.reply({
           embeds: [

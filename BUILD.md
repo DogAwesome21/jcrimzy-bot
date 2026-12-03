@@ -48,12 +48,12 @@ Every file needs a clear purpose. No empty or speculative modules. Split by resp
   `"owner"` or `"staff"`, enforced by the router. Special rules (like `/killticket`) are checked in `execute`.
   The router offers every chat command to the gambling module first.
 - **Interaction:** `src/interactions/<area>/x.js` exports `{ id, matches(interaction), execute }`.
-  Prefixes in use: `ticket:`, `absence:`, `giveaway:`, `dmbot:`.
+  Prefixes in use: `ticket:`, `absence:`, `giveaway:`, `dmbot:`, `sheetapps:`.
 - **Event:** `src/events/<group>/x.js` exports `{ name, once, execute(client, ...args) }`. Several files may
   share an event. The loader catches and logs listener errors.
 - **Loading is strict:** a module that fails to load or a duplicate command name stops startup. Never skip modules.
 - **New commands** need `node deploy-commands.js --guild 1437011415478304801` once. Discord
-  allows 100 commands; there are 93 now. Deploy refuses to remove live commands without `--allow-remove`.
+  allows 100 commands; there are 94 now. Deploy refuses to remove live commands without `--allow-remove`.
 
 ## Config
 
@@ -174,6 +174,21 @@ unbanned, or a message is deleted (one or in bulk) in the moderation log channel
   the website. Do not move them.
 - Owner, staff and manager roles are always watched. They are read from `config` when an alert fires.
 - Alerts never throw and are never awaited by the handlers. A failed DM (closed DMs) is logged and skipped.
+
+## Sheet applications (`/checkapps`)
+
+`src/commands/applications/checkapps.js` (`access: "owner"`), `src/features/applications/sheetApplications.js`,
+and `src/interactions/applications/sheetAppButtons.js` (`sheetapps:` prefix) read an applications Google Sheet as
+CSV with Node's built-in `fetch` (no extra dependencies), assign a role, and DM each matching applicant.
+
+- **Sheet access:** The Google Sheet link (or ID) is a required `sheet` option on `/checkapps`. The sheet must
+  be shared as "Anyone with the link" (Viewer) or published to web as CSV.
+- **Columns:** Matches `Discord Id` (validated snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`), plus optional
+  `Discord Username` and `Minecraft Username` for `{discord}` / `{minecraft}` placeholders. Rows marked both
+  `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs keep the latest row.
+- **Safety:** Skips members who already have the target role by default (`skip-existing: true`), supports
+  `dry-run: true`, confirms via `sheetapps:` buttons before acting, spaces DMs with `dmBotDelayMs` and retries
+  temporary failures with `sendDmWithRetry`, and logs results via `sendActionLog`.
 
 ## Gambling module
 

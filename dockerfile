@@ -10,5 +10,4 @@ RUN npm ci --omit=dev
 
 COPY . .
 
-CMD ["node", "deploy-commands.js", "--guild", "1437011415478304801", "--allow-remove"]
-CMD ["node", "index.js"]
+CMD node deploy-commands.js --guild 1437011415478304801 --allow-remove && node index.js

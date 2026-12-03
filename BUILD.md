@@ -183,9 +183,9 @@ CSV with Node's built-in `fetch` (no extra dependencies), assign a role, and DM 
 
 - **Sheet access:** The Google Sheet link (or ID) is a required `sheet` option on `/checkapps`. The sheet must
   be shared as "Anyone with the link" (Viewer) or published to web as CSV.
-- **Columns:** Matches `Discord Id` (validated snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`), plus optional
-  `Discord Username` and `Minecraft Username` for `{discord}` / `{minecraft}` placeholders. Rows marked both
-  `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs keep the latest row.
+- **Columns:** Matches `Discord Id` (validated snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`). Rows marked
+  both `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs keep the latest row.
+- **DM format:** Sends the exact plain-text `message` input from the command (no embed, images, or edits).
 - **Safety:** Skips members who already have the target role by default (`skip-existing: true`), supports
   `dry-run: true`, confirms via `sheetapps:` buttons before acting, spaces DMs with `dmBotDelayMs` and retries
   temporary failures with `sendDmWithRetry`, and logs results via `sendActionLog`.

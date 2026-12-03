@@ -34,9 +34,9 @@ const data = new SlashCommandBuilder()
   .addStringOption((option) =>
     option
       .setName("message")
-      .setDescription("DM message to send (supports {user}, {discord}, {minecraft})")
+      .setDescription("Exact DM message to send")
       .setRequired(true)
-      .setMaxLength(3000)
+      .setMaxLength(2000)
   )
   .addStringOption((option) =>
     option
@@ -47,13 +47,6 @@ const data = new SlashCommandBuilder()
         { name: "Accepted", value: "accepted" },
         { name: "Denied", value: "denied" }
       )
-  )
-  .addStringOption((option) =>
-    option
-      .setName("title")
-      .setDescription("Optional DM embed title")
-      .setRequired(false)
-      .setMaxLength(256)
   )
   .addBooleanOption((option) =>
     option
@@ -84,7 +77,6 @@ module.exports = {
     const role = interaction.options.getRole("role", true);
     const message = interaction.options.getString("message", true);
     const status = interaction.options.getString("status") || "accepted";
-    const title = interaction.options.getString("title");
     const skipExistingOption = interaction.options.getBoolean("skip-existing");
     const skipExisting = skipExistingOption === null ? true : skipExistingOption;
     const dryRun = interaction.options.getBoolean("dry-run") || false;
@@ -146,7 +138,6 @@ module.exports = {
       createdById: interaction.user.id,
       roleId: role.id,
       message,
-      title,
       status,
       skipExisting,
       targets: summary.targets,

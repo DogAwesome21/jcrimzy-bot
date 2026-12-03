@@ -341,15 +341,6 @@ const collectSheetAppTargets = async (guild, entries, { status, roleId, skipExis
   };
 };
 
-const formatApplicantMessage = (template, target) =>
-  String(template || "")
-    .replaceAll("{user}", `<@${target.userId}>`)
-    .replaceAll("{discord}", target.discordUsername || `<@${target.userId}>`)
-    .replaceAll(
-      "{minecraft}",
-      target.minecraftUsername || target.discordUsername || `<@${target.userId}>`
-    );
-
 const createSheetAppConfirmRow = (jobId) =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -401,21 +392,10 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
   });
 };
 
-const createSheetAppDmPayload = (job, target) =>
-  withBrandAssets({
-    embeds: [
-      createCoolEmbed({
-        title:
-          job.title ||
-          (job.status === "accepted" ? "Application Accepted" : "Application Update"),
-        description: truncateForEmbed(formatApplicantMessage(job.message, target), 4000),
-        color: job.status === "accepted" ? COLORS.success : COLORS.brand,
-        thumbnail: config.rulesThumbnailUrl,
-        image: config.welcomeBannerUrl
-      }).setFooter({ text: "Jcrimzy Events Applications" })
-    ],
-    allowedMentions: { parse: [] }
-  });
+const createSheetAppDmPayload = (job) => ({
+  content: job.message,
+  allowedMentions: { parse: [] }
+});
 
 const storeSheetAppJob = (job) => {
   const timeout = setTimeout(() => pendingSheetAppJobs.delete(job.id), JOB_TTL_MS);
@@ -437,7 +417,6 @@ const createSheetAppJob = ({
   createdById,
   roleId,
   message,
-  title,
   status,
   skipExisting,
   targets,
@@ -450,7 +429,6 @@ const createSheetAppJob = ({
   createdById,
   roleId,
   message,
-  title,
   status,
   skipExisting,
   targets,
@@ -496,7 +474,7 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
       }
 
       try {
-        await sendDmWithRetry(member.user, () => createSheetAppDmPayload(job, target));
+        await sendDmWithRetry(member.user, () => createSheetAppDmPayload(job));
         dmSent += 1;
       } catch (error) {
         dmFailed += 1;
@@ -565,7 +543,6 @@ module.exports = {
   parseSheetApplications,
   fetchSheetApplications,
   collectSheetAppTargets,
-  formatApplicantMessage,
   createSheetAppConfirmRow,
   createSheetAppPreviewEmbed,
   createSheetAppDmPayload,

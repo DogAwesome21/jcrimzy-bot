@@ -16,6 +16,7 @@ const SNOWFLAKE = /^\d{15,25}$/;
 const SHEET_ID_ONLY = /^[a-zA-Z0-9_-]{20,}$/;
 const JOB_TTL_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15000;
+const SHEET_PROCESS_DELAY_MS = 1000;
 const TRUTHY_FLAGS = new Set(["true", "yes", "1", "checked", "x"]);
 const FALSY_FLAGS = new Set(["", "false", "no", "0", "unchecked"]);
 
@@ -133,10 +134,17 @@ const findColumnIndex = (headers, predicate) => headers.findIndex((header) => pr
 
 const extractDiscordId = (raw) => {
   const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-  const mentionMatch = trimmed.match(/^<@!?(\d{15,25})>$/);
-  const candidate = mentionMatch ? mentionMatch[1] : trimmed;
-  return SNOWFLAKE.test(candidate) ? candidate : null;
+  if (!trimmed) {
+    return { userId: null, isBlank: true, reason: "Blank Discord ID" };
+  }
+  if (!SNOWFLAKE.test(trimmed)) {
+    return {
+      userId: null,
+      isBlank: false,
+      reason: `Invalid Discord ID (${truncateForEmbed(trimmed, 40)} — must be numbers only)`
+    };
+  }
+  return { userId: trimmed, isBlank: false, reason: null };
 };
 
 const parseSheetFlag = (raw) => {
@@ -146,6 +154,20 @@ const parseSheetFlag = (raw) => {
   if (TRUTHY_FLAGS.has(normalized)) return true;
   if (FALSY_FLAGS.has(normalized)) return false;
   return false;
+};
+
+const formatDisplayUsername = (discordUsername, minecraftUsername) => {
+  if (discordUsername && minecraftUsername) {
+    return `${discordUsername} (MC: ${minecraftUsername})`;
+  }
+  return discordUsername || (minecraftUsername ? `MC: ${minecraftUsername}` : "Unknown user");
+};
+
+const getRowDecision = (accepted, denied) => {
+  if (accepted && denied) return { status: "conflict", label: "Conflict" };
+  if (accepted) return { status: "accepted", label: "Accepted" };
+  if (denied) return { status: "denied", label: "Denied" };
+  return { status: "pending", label: "Pending" };
 };
 
 const parseSheetApplications = (csvText) => {
@@ -188,7 +210,9 @@ const parseSheetApplications = (csvText) => {
   }
 
   const byUserId = new Map();
+  const manualReview = [];
   let totalRows = 0;
+  let blankId = 0;
   let invalidId = 0;
   let conflicting = 0;
   let pending = 0;
@@ -198,38 +222,65 @@ const parseSheetApplications = (csvText) => {
     const cells = rows[rowIndex];
     totalRows += 1;
 
-    const userId = extractDiscordId(cells[discordIdIndex]);
-    if (!userId) {
-      invalidId += 1;
+    const accepted = acceptedIndex !== -1 ? parseSheetFlag(cells[acceptedIndex]) : false;
+    const denied = deniedIndex !== -1 ? parseSheetFlag(cells[deniedIndex]) : false;
+    const discordUsername =
+      discordUserIndex !== -1 ? String(cells[discordUserIndex] || "").trim() : "";
+    const minecraftUsername =
+      minecraftUserIndex !== -1 ? String(cells[minecraftUserIndex] || "").trim() : "";
+    const decision = getRowDecision(accepted, denied);
+
+    const parsedId = extractDiscordId(cells[discordIdIndex]);
+    if (!parsedId.userId) {
+      if (parsedId.isBlank) blankId += 1;
+      else invalidId += 1;
+
+      manualReview.push({
+        rowNumber: rowIndex + 1,
+        username: formatDisplayUsername(discordUsername, minecraftUsername),
+        discordUsername,
+        minecraftUsername,
+        status: decision.status,
+        decisionLabel: decision.label,
+        reason: parsedId.reason
+      });
       continue;
     }
 
-    const accepted = acceptedIndex !== -1 ? parseSheetFlag(cells[acceptedIndex]) : false;
-    const denied = deniedIndex !== -1 ? parseSheetFlag(cells[deniedIndex]) : false;
+    const userId = parsedId.userId;
 
     if (accepted && denied) {
       conflicting += 1;
-      byUserId.delete(userId);
       continue;
     }
 
-    if (byUserId.has(userId)) {
+    const existing = byUserId.get(userId);
+    if (existing) {
       duplicates += 1;
+      if (existing.status === "accepted") {
+        if (accepted && discordUsername && !existing.discordUsername) {
+          existing.discordUsername = discordUsername;
+        }
+        if (accepted && minecraftUsername && !existing.minecraftUsername) {
+          existing.minecraftUsername = minecraftUsername;
+        }
+        continue;
+      }
+      if (!accepted) {
+        continue;
+      }
     }
 
     if (!accepted && !denied) {
       pending += 1;
-      byUserId.delete(userId);
       continue;
     }
 
     byUserId.set(userId, {
       userId,
       status: accepted ? "accepted" : "denied",
-      discordUsername:
-        discordUserIndex !== -1 ? String(cells[discordUserIndex] || "").trim() : "",
-      minecraftUsername:
-        minecraftUserIndex !== -1 ? String(cells[minecraftUserIndex] || "").trim() : ""
+      discordUsername,
+      minecraftUsername
     });
   }
 
@@ -239,12 +290,14 @@ const parseSheetApplications = (csvText) => {
 
   return {
     entries,
+    manualReview,
     stats: {
       totalRows,
       acceptedCount,
       deniedCount,
       pending,
       conflicting,
+      blankId,
       invalidId,
       duplicates
     }
@@ -294,11 +347,18 @@ const fetchSheetApplications = async (sheetInput) => {
   return parseSheetApplications(body);
 };
 
-const collectSheetAppTargets = async (guild, entries, { status, roleId, skipExisting }) => {
-  await guild.members.fetch().catch(() => null);
+const collectSheetAppTargets = async (
+  guild,
+  entries,
+  { status, roleId, skipExisting, amount = null }
+) => {
+  const membersFetched = await guild.members
+    .fetch()
+    .then(() => true)
+    .catch(() => false);
 
   const matched = entries.filter((entry) => entry.status === status);
-  const targets = [];
+  const eligible = [];
   let notInServer = 0;
   let bots = 0;
   let alreadyHasRole = 0;
@@ -306,7 +366,7 @@ const collectSheetAppTargets = async (guild, entries, { status, roleId, skipExis
   for (const entry of matched) {
     const member =
       guild.members.cache.get(entry.userId) ||
-      (await guild.members.fetch(entry.userId).catch(() => null));
+      (membersFetched ? null : await guild.members.fetch(entry.userId).catch(() => null));
 
     if (!member) {
       notInServer += 1;
@@ -318,13 +378,13 @@ const collectSheetAppTargets = async (guild, entries, { status, roleId, skipExis
       continue;
     }
 
-    const hasRole = member.roles.cache.has(roleId);
-    if (skipExisting && hasRole) {
+    const hasRole = roleId ? member.roles.cache.has(roleId) : false;
+    if (roleId && skipExisting && hasRole) {
       alreadyHasRole += 1;
       continue;
     }
 
-    targets.push({
+    eligible.push({
       userId: member.id,
       discordUsername: entry.discordUsername || member.user.tag,
       minecraftUsername: entry.minecraftUsername || "",
@@ -332,8 +392,11 @@ const collectSheetAppTargets = async (guild, entries, { status, roleId, skipExis
     });
   }
 
+  const targets = amount ? eligible.slice(0, amount) : eligible;
+
   return {
     targets,
+    eligibleCount: eligible.length,
     matchedCount: matched.length,
     notInServer,
     bots,
@@ -353,6 +416,40 @@ const createSheetAppConfirmRow = (jobId) =>
       .setStyle(ButtonStyle.Danger)
   );
 
+const createManualReviewEmbed = (manualReview, targetStatus) => {
+  if (!manualReview || !manualReview.length) return null;
+
+  const sorted = [...manualReview].sort((a, b) => {
+    const aMatch = a.status === targetStatus ? 0 : 1;
+    const bMatch = b.status === targetStatus ? 0 : 1;
+    if (aMatch !== bMatch) return aMatch - bMatch;
+    return a.rowNumber - b.rowNumber;
+  });
+
+  const lines = [];
+  let length = 0;
+  let shown = 0;
+
+  for (const entry of sorted) {
+    const line = `- Row ${entry.rowNumber}: **${entry.username}** (${entry.decisionLabel}) — ${entry.reason} — **Needs manual review**`;
+    if (length + line.length + 1 > 3800) break;
+    lines.push(line);
+    length += line.length + 1;
+    shown += 1;
+  }
+
+  if (shown < sorted.length) {
+    lines.push(`...and ${sorted.length - shown} more row(s) needing manual review.`);
+  }
+
+  return createCoolEmbed({
+    title: `Manual Review Needed (${sorted.length})`,
+    description: lines.join("\n"),
+    color: COLORS.warning,
+    thumbnail: config.rulesThumbnailUrl
+  });
+};
+
 const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {}) => {
   const title = dryRun
     ? "Sheet Applications Dry Run"
@@ -360,13 +457,18 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
       ? "Sheet Applications Processing"
       : "Confirm Sheet Applications Run";
   const statusLabel = job.status === "accepted" ? "Accepted" : "Denied";
-  const etaMs = Math.max(0, (job.targets.length - 1) * config.dmBotDelayMs);
+  const etaMs = Math.max(0, (job.targets.length - 1) * SHEET_PROCESS_DELAY_MS);
   const targetPreview = job.targets.length
     ? job.targets
         .slice(0, 20)
         .map((target) => `<@${target.userId}>`)
         .join(", ")
     : "No targets";
+  const toProcessText =
+    job.amount && job.summary.eligibleCount > job.targets.length
+      ? `${job.targets.length} of ${job.summary.eligibleCount} eligible (limit ${job.amount})`
+      : `${job.targets.length}`;
+  const roleValue = job.roleId ? `<@&${job.roleId}>` : "None (Denied — DM only)";
 
   return createCoolEmbed({
     title,
@@ -375,20 +477,20 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
     thumbnail: config.rulesThumbnailUrl,
     fields: [
       { name: "Sheet Status", value: statusLabel, inline: true },
-      { name: "Role To Assign", value: `<@&${job.roleId}>`, inline: true },
-      { name: "To Process", value: `${job.targets.length}`, inline: true },
+      { name: "Role To Assign", value: roleValue, inline: true },
+      { name: "To Process", value: toProcessText, inline: true },
       { name: "Already Had Role", value: `${job.summary.alreadyHasRole}`, inline: true },
       { name: "Not In Server", value: `${job.summary.notInServer}`, inline: true },
       { name: "ETA", value: formatDurationShort(etaMs), inline: true },
       {
         name: "Sheet Breakdown",
-        value: `Rows: ${job.stats.totalRows} | Accepted: ${job.stats.acceptedCount} | Denied: ${job.stats.deniedCount} | Pending: ${job.stats.pending} | Conflict: ${job.stats.conflicting} | Invalid ID: ${job.stats.invalidId}`,
+        value: `Rows: ${job.stats.totalRows} | Accepted: ${job.stats.acceptedCount} | Denied: ${job.stats.deniedCount} | Pending: ${job.stats.pending} | Conflict: ${job.stats.conflicting} | Blank ID: ${job.stats.blankId} | Invalid ID: ${job.stats.invalidId}`,
         inline: false
       },
       { name: "Targets Preview", value: truncateForEmbed(targetPreview, 1000), inline: false }
     ]
   }).setFooter({
-    text: `${Math.floor(config.dmBotDelayMs / 1000)}s between DMs | Skip existing role: ${job.skipExisting ? "Yes" : "No"}`
+    text: `${SHEET_PROCESS_DELAY_MS / 1000}s between DMs | Skip existing role: ${job.roleId && job.skipExisting ? "Yes" : "No"}`
   });
 };
 
@@ -418,6 +520,7 @@ const createSheetAppJob = ({
   roleId,
   message,
   status,
+  amount,
   skipExisting,
   targets,
   summary,
@@ -430,6 +533,7 @@ const createSheetAppJob = ({
   roleId,
   message,
   status,
+  amount,
   skipExisting,
   targets,
   summary,
@@ -453,23 +557,27 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
 
   for (let index = 0; index < job.targets.length; index += 1) {
     const target = job.targets[index];
-    const member = await guild.members.fetch(target.userId).catch(() => null);
+    const member =
+      guild.members.cache.get(target.userId) ||
+      (await guild.members.fetch(target.userId).catch(() => null));
 
     if (!member || member.user.bot) {
       notFound += 1;
     } else {
-      if (member.roles.cache.has(job.roleId)) {
-        roleAlreadyHad += 1;
-      } else {
-        try {
-          await member.roles.add(
-            job.roleId,
-            `Sheet application (${job.status}) processed by ${confirmedById}`
-          );
-          roleAdded += 1;
-        } catch (error) {
-          roleFailed += 1;
-          console.error(`/checkapps role add failed for ${member.user.tag} (${member.id}):`, error);
+      if (job.roleId) {
+        if (member.roles.cache.has(job.roleId)) {
+          roleAlreadyHad += 1;
+        } else {
+          try {
+            await member.roles.add(
+              job.roleId,
+              `Sheet application (${job.status}) processed by ${confirmedById}`
+            );
+            roleAdded += 1;
+          } catch (error) {
+            roleFailed += 1;
+            console.error(`/checkapps role add failed for ${member.user.tag} (${member.id}):`, error);
+          }
         }
       }
 
@@ -483,12 +591,13 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
     }
 
     if (index < job.targets.length - 1) {
-      await sleep(config.dmBotDelayMs);
+      await sleep(SHEET_PROCESS_DELAY_MS);
     }
   }
 
   const confirmer = await fetchUserSafe(confirmedById);
   const hasFailures = roleFailed > 0 || dmFailed > 0;
+  const roleLabel = job.roleId ? `<@&${job.roleId}>` : "None (Denied — DM only)";
   const finishedEmbed = createCoolEmbed({
     user: confirmer,
     title: "Sheet Applications Complete",
@@ -496,9 +605,9 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
     color: hasFailures ? COLORS.warning : COLORS.success,
     thumbnail: config.rulesThumbnailUrl,
     fields: [
-      { name: "Role", value: `<@&${job.roleId}>`, inline: true },
-      { name: "Role Added", value: `${roleAdded}`, inline: true },
-      { name: "Already Had Role", value: `${roleAlreadyHad}`, inline: true },
+      { name: "Role", value: roleLabel, inline: true },
+      { name: "Role Added", value: job.roleId ? `${roleAdded}` : "N/A", inline: true },
+      { name: "Already Had Role", value: job.roleId ? `${roleAlreadyHad}` : "N/A", inline: true },
       { name: "DMs Sent", value: `${dmSent}`, inline: true },
       { name: "DMs Failed", value: `${dmFailed}`, inline: true },
       { name: "Role Failed / Left", value: `${roleFailed} / ${notFound}`, inline: true },
@@ -518,8 +627,8 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
     title: "Sheet Applications Processed",
     description: `/checkapps (${job.status}) completed by <@${confirmedById}>`,
     fields: [
-      { name: "Role", value: `<@&${job.roleId}>`, inline: true },
-      { name: "Role Added", value: `${roleAdded}`, inline: true },
+      { name: "Role", value: roleLabel, inline: true },
+      { name: "Role Added", value: job.roleId ? `${roleAdded}` : "N/A", inline: true },
       { name: "DMs Sent", value: `${dmSent}`, inline: true },
       { name: "DMs Failed", value: `${dmFailed}`, inline: true },
       { name: "Role Failed", value: `${roleFailed}`, inline: true }
@@ -544,6 +653,7 @@ module.exports = {
   fetchSheetApplications,
   collectSheetAppTargets,
   createSheetAppConfirmRow,
+  createManualReviewEmbed,
   createSheetAppPreviewEmbed,
   createSheetAppDmPayload,
   storeSheetAppJob,

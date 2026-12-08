@@ -6,6 +6,7 @@ const config = require("../../config/index");
 const { COLORS } = require("../../constants/colors");
 const {
   collectSheetAppTargets,
+  createManualReviewEmbed,
   createSheetAppConfirmRow,
   createSheetAppJob,
   createSheetAppPreviewEmbed,
@@ -13,6 +14,18 @@ const {
   storeSheetAppJob
 } = require("../../features/applications/sheetApplications");
 const { createCoolEmbed } = require("../../utils/embeds");
+
+const sendManualReviewNotice = async (interaction, manualReviewEmbed) => {
+  if (!manualReviewEmbed) return;
+  await interaction
+    .followUp(
+      withBrandAssets({
+        embeds: [manualReviewEmbed],
+        flags: MessageFlags.Ephemeral
+      })
+    )
+    .catch(() => null);
+};
 
 const data = new SlashCommandBuilder()
   .setName("checkapps")
@@ -25,11 +38,15 @@ const data = new SlashCommandBuilder()
       .setRequired(true)
       .setMaxLength(500)
   )
-  .addRoleOption((option) =>
+  .addStringOption((option) =>
     option
-      .setName("role")
-      .setDescription("Role to assign to matching applicants")
+      .setName("status")
+      .setDescription("Which sheet decision to process")
       .setRequired(true)
+      .addChoices(
+        { name: "Accepted", value: "accepted" },
+        { name: "Denied", value: "denied" }
+      )
   )
   .addStringOption((option) =>
     option
@@ -38,15 +55,18 @@ const data = new SlashCommandBuilder()
       .setRequired(true)
       .setMaxLength(2000)
   )
-  .addStringOption((option) =>
+  .addRoleOption((option) =>
     option
-      .setName("status")
-      .setDescription("Which sheet decision to process (defaults to Accepted)")
+      .setName("role")
+      .setDescription("Role to assign (required for Accepted; ignored for Denied)")
       .setRequired(false)
-      .addChoices(
-        { name: "Accepted", value: "accepted" },
-        { name: "Denied", value: "denied" }
-      )
+  )
+  .addIntegerOption((option) =>
+    option
+      .setName("amount")
+      .setDescription("Maximum number of applicants to process (defaults to all)")
+      .setRequired(false)
+      .setMinValue(1)
   )
   .addBooleanOption((option) =>
     option
@@ -74,36 +94,50 @@ module.exports = {
     }
 
     const sheetInput = interaction.options.getString("sheet", true);
-    const role = interaction.options.getRole("role", true);
+    const status = interaction.options.getString("status", true);
     const message = interaction.options.getString("message", true);
-    const status = interaction.options.getString("status") || "accepted";
+    const role = interaction.options.getRole("role");
+    const amount = interaction.options.getInteger("amount");
     const skipExistingOption = interaction.options.getBoolean("skip-existing");
     const skipExisting = skipExistingOption === null ? true : skipExistingOption;
     const dryRun = interaction.options.getBoolean("dry-run") || false;
 
-    const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
-    if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
-      await interaction.reply({
-        content: "I need the **Manage Roles** permission to run this command.",
-        flags: MessageFlags.Ephemeral
-      });
-      return;
-    }
+    const isAccepted = status === "accepted";
+    const effectiveRoleId = isAccepted && role ? role.id : null;
 
-    if (role.managed || role.id === interaction.guild.roles.everyone.id) {
-      await interaction.reply({
-        content: "That role cannot be assigned manually.",
-        flags: MessageFlags.Ephemeral
-      });
-      return;
-    }
+    if (isAccepted) {
+      if (!role) {
+        await interaction.reply({
+          content: "Please provide a **role** when processing **Accepted** applicants.",
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
 
-    if (botMember.roles.highest.comparePositionTo(role) <= 0) {
-      await interaction.reply({
-        content: "That role is above (or equal to) my highest role. Move my role higher first.",
-        flags: MessageFlags.Ephemeral
-      });
-      return;
+      const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
+      if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+        await interaction.reply({
+          content: "I need the **Manage Roles** permission to run this command.",
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
+
+      if (role.managed || role.id === interaction.guild.roles.everyone.id) {
+        await interaction.reply({
+          content: "That role cannot be assigned manually.",
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
+
+      if (botMember.roles.highest.comparePositionTo(role) <= 0) {
+        await interaction.reply({
+          content: "That role is above (or equal to) my highest role. Move my role higher first.",
+          flags: MessageFlags.Ephemeral
+        });
+        return;
+      }
     }
 
     await interaction.deferReply();
@@ -128,25 +162,29 @@ module.exports = {
 
     const summary = await collectSheetAppTargets(interaction.guild, parsed.entries, {
       status,
-      roleId: role.id,
-      skipExisting
+      roleId: effectiveRoleId,
+      skipExisting,
+      amount
     });
 
     const job = createSheetAppJob({
       guildId: interaction.guildId,
       channelId: interaction.channelId,
       createdById: interaction.user.id,
-      roleId: role.id,
+      roleId: effectiveRoleId,
       message,
       status,
+      amount,
       skipExisting,
       targets: summary.targets,
       summary,
       stats: parsed.stats
     });
 
+    const manualReviewEmbed = createManualReviewEmbed(parsed.manualReview, status);
+
     if (!summary.targets.length) {
-      const statusLabel = status === "accepted" ? "Accepted" : "Denied";
+      const statusLabel = isAccepted ? "Accepted" : "Denied";
       await interaction.editReply(
         withBrandAssets({
           embeds: [
@@ -158,14 +196,18 @@ module.exports = {
               thumbnail: config.rulesThumbnailUrl,
               fields: [
                 { name: "Sheet Status", value: statusLabel, inline: true },
-                { name: "Role", value: `<@&${role.id}>`, inline: true },
+                {
+                  name: "Role",
+                  value: effectiveRoleId ? `<@&${effectiveRoleId}>` : "None (Denied — DM only)",
+                  inline: true
+                },
                 { name: "Matched In Sheet", value: `${summary.matchedCount}`, inline: true },
                 { name: "Already Had Role", value: `${summary.alreadyHasRole}`, inline: true },
                 { name: "Not In Server", value: `${summary.notInServer}`, inline: true },
                 { name: "Bots Skipped", value: `${summary.bots}`, inline: true },
                 {
                   name: "Sheet Breakdown",
-                  value: `Rows: ${parsed.stats.totalRows} | Accepted: ${parsed.stats.acceptedCount} | Denied: ${parsed.stats.deniedCount} | Pending: ${parsed.stats.pending} | Conflict: ${parsed.stats.conflicting} | Invalid ID: ${parsed.stats.invalidId}`,
+                  value: `Rows: ${parsed.stats.totalRows} | Accepted: ${parsed.stats.acceptedCount} | Denied: ${parsed.stats.deniedCount} | Pending: ${parsed.stats.pending} | Conflict: ${parsed.stats.conflicting} | Blank ID: ${parsed.stats.blankId} | Invalid ID: ${parsed.stats.invalidId}`,
                   inline: false
                 }
               ]
@@ -173,6 +215,7 @@ module.exports = {
           ]
         })
       );
+      await sendManualReviewNotice(interaction, manualReviewEmbed);
       return;
     }
 
@@ -182,6 +225,7 @@ module.exports = {
           embeds: [createSheetAppPreviewEmbed(job, { dryRun: true })]
         })
       );
+      await sendManualReviewNotice(interaction, manualReviewEmbed);
       return;
     }
 
@@ -193,5 +237,7 @@ module.exports = {
         components: [createSheetAppConfirmRow(job.id)]
       })
     );
+
+    await sendManualReviewNotice(interaction, manualReviewEmbed);
   }
 };

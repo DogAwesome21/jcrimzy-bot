@@ -179,16 +179,20 @@ unbanned, or a message is deleted (one or in bulk) in the moderation log channel
 
 `src/commands/applications/checkapps.js` (`access: "owner"`), `src/features/applications/sheetApplications.js`,
 and `src/interactions/applications/sheetAppButtons.js` (`sheetapps:` prefix) read an applications Google Sheet as
-CSV with Node's built-in `fetch` (no extra dependencies), assign a role, and DM each matching applicant.
+CSV with Node's built-in `fetch` (no extra dependencies), optionally assign a role, and DM each matching applicant.
 
-- **Sheet access:** The Google Sheet link (or ID) is a required `sheet` option on `/checkapps`. The sheet must
-  be shared as "Anyone with the link" (Viewer) or published to web as CSV.
-- **Columns:** Matches `Discord Id` (validated snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`). Rows marked
-  both `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs keep the latest row.
+- **Sheet access:** `sheet` (Google Sheet link or ID) and `status` (`Accepted` or `Denied`) are required options on
+  `/checkapps`. The sheet must be shared as "Anyone with the link" (Viewer) or published to web as CSV.
+- **Role handling:** `role` is required when `status` is `Accepted`; when `status` is `Denied`, no role is assigned.
+  `amount` optionally caps how many eligible applicants are processed.
+- **Columns:** Matches `Discord Id` (strictly numeric 15-25 digit snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`).
+  Blank or non-numeric Discord IDs are flagged to the command runner via an ephemeral manual-review embed with the
+  applicant's username. Rows marked both `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs prefer
+  `Accepted` over `Denied`.
 - **DM format:** Sends the exact plain-text `message` input from the command (no embed, images, or edits).
 - **Safety:** Skips members who already have the target role by default (`skip-existing: true`), supports
-  `dry-run: true`, confirms via `sheetapps:` buttons before acting, spaces DMs with `dmBotDelayMs` and retries
-  temporary failures with `sendDmWithRetry`, and logs results via `sendActionLog`.
+  `dry-run: true`, confirms via `sheetapps:` buttons before acting, spaces DMs by 1 second and retries temporary
+  failures with `sendDmWithRetry`, and logs results via `sendActionLog`.
 
 ## Gambling module
 

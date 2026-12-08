@@ -54,29 +54,31 @@ module.exports = {
       return;
     }
 
-    const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
-    const role = interaction.guild.roles.cache.get(job.roleId);
-    if (
-      !botMember.permissions.has(PermissionFlagsBits.ManageRoles) ||
-      !role ||
-      role.managed ||
-      role.id === interaction.guild.roles.everyone.id ||
-      botMember.roles.highest.comparePositionTo(role) <= 0
-    ) {
-      await interaction.update({
-        embeds: [
-          createCoolEmbed({
-            user: interaction.user,
-            title: "Cannot Assign Role",
-            description:
-              "Check that I still have Manage Roles and that my highest role is above the target role.",
-            color: COLORS.danger,
-            thumbnail: config.rulesThumbnailUrl
-          })
-        ],
-        components: []
-      });
-      return;
+    if (job.roleId) {
+      const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
+      const role = interaction.guild.roles.cache.get(job.roleId);
+      if (
+        !botMember.permissions.has(PermissionFlagsBits.ManageRoles) ||
+        !role ||
+        role.managed ||
+        role.id === interaction.guild.roles.everyone.id ||
+        botMember.roles.highest.comparePositionTo(role) <= 0
+      ) {
+        await interaction.update({
+          embeds: [
+            createCoolEmbed({
+              user: interaction.user,
+              title: "Cannot Assign Role",
+              description:
+                "Check that I still have Manage Roles and that my highest role is above the target role.",
+              color: COLORS.danger,
+              thumbnail: config.rulesThumbnailUrl
+            })
+          ],
+          components: []
+        });
+        return;
+      }
     }
 
     await interaction.update(

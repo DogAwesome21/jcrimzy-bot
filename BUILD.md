@@ -48,7 +48,7 @@ Every file needs a clear purpose. No empty or speculative modules. Split by resp
   `"owner"` or `"staff"`, enforced by the router. Special rules (like `/killticket`) are checked in `execute`.
   The router offers every chat command to the gambling module first.
 - **Interaction:** `src/interactions/<area>/x.js` exports `{ id, matches(interaction), execute }`.
-  Prefixes in use: `ticket:`, `absence:`, `giveaway:`, `dmbot:`, `sheetapps:`.
+  Prefixes in use: `ticket:`, `absence:`, `giveaway:`, `dmbot:`, `sheetapps:`, `warnban:`, `warnbanmodal:`.
 - **Event:** `src/events/<group>/x.js` exports `{ name, once, execute(client, ...args) }`. Several files may
   share an event. The loader catches and logs listener errors.
 - **Loading is strict:** a module that fails to load or a duplicate command name stops startup. Never skip modules.

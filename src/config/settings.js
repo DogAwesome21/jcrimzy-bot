@@ -176,6 +176,20 @@ const DEFINITIONS = [
     "1556001366567026718",
     "Number messages from this role are deleted in the counting channel."
   ),
+  role(
+    "strike1RoleId",
+    "Strike 1 role",
+    "STRIKE_1_ROLE_ID",
+    "1467278661538414602",
+    "Assigned on a member's 1st warning (/warn)."
+  ),
+  role(
+    "strike2RoleId",
+    "Strike 2 role",
+    "STRIKE_2_ROLE_ID",
+    "1467278953164181647",
+    "Assigned on a member's 2nd warning (/warn), removing the Strike 1 role."
+  ),
 
   channel(
     "transcriptChannelId",

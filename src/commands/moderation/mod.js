@@ -3,6 +3,7 @@
 const { ChannelType, SlashCommandBuilder, MessageFlags } = require("discord.js");
 const { recordCase } = require("../../features/moderation/cases");
 const {
+  clearWarnStrikeRoles,
   getMemberWarningCount,
   setMemberWarningCount
 } = require("../../features/moderation/warnings");
@@ -279,12 +280,17 @@ module.exports = {
     }
 
     if (sub === "clearwarnings") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const targetUser = interaction.options.getUser("user", true);
       setMemberWarningCount(interaction.guildId, targetUser.id, 0);
       saveBotState(botState);
-      await interaction.reply({
-        content: `Cleared warnings for ${targetUser}.`,
-        flags: MessageFlags.Ephemeral
+      const roleStatus = await clearWarnStrikeRoles(
+        interaction.guild,
+        targetUser.id,
+        interaction.user.tag
+      );
+      await interaction.editReply({
+        content: `Cleared warnings for ${targetUser} (${roleStatus}).`
       });
       await sendActionLog({
         executor: interaction.user,
@@ -292,7 +298,10 @@ module.exports = {
         guild: interaction.guild,
         title: "Moderator Command",
         description: `/mod clearwarnings used by <@${interaction.user.id}>`,
-        fields: [{ name: "Target", value: `<@${targetUser.id}>` }]
+        fields: [
+          { name: "Target", value: `<@${targetUser.id}>`, inline: true },
+          { name: "Strike Roles", value: roleStatus, inline: true }
+        ]
       });
       return;
     }

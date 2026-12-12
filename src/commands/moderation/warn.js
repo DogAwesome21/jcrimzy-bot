@@ -16,10 +16,22 @@ const {
   getMemberWarningCount,
   setMemberWarningCount
 } = require("../../features/moderation/warnings");
-const { sendActionLog } = require("../../services/actionLog");
 const { botState, saveBotState } = require("../../services/storage");
 const { createCoolEmbed } = require("../../utils/embeds");
 const { timestampNow } = require("../../utils/time");
+
+const recentInteractions = new Map();
+const DEDUPE_TTL_MS = 60 * 1000;
+
+const markSeenInteraction = (id) => {
+  const now = Date.now();
+  for (const [key, at] of recentInteractions) {
+    if (now - at > DEDUPE_TTL_MS) recentInteractions.delete(key);
+  }
+  if (recentInteractions.has(id)) return false;
+  recentInteractions.set(id, now);
+  return true;
+};
 
 const data = new SlashCommandBuilder()
   .setName("warn")
@@ -30,6 +42,13 @@ const data = new SlashCommandBuilder()
   )
   .addStringOption((option) =>
     option.setName("reason").setDescription("Reason for the warning").setRequired(true)
+  )
+  .addIntegerOption((option) =>
+    option
+      .setName("strikes")
+      .setDescription("Number of strikes to add (defaults to 1)")
+      .setRequired(false)
+      .addChoices({ name: "1 Strike", value: 1 }, { name: "2 Strikes", value: 2 })
   )
   .addAttachmentOption((option) =>
     option.setName("attachment").setDescription("Optional evidence attachment").setRequired(false)
@@ -47,12 +66,17 @@ module.exports = {
       return;
     }
 
+    if (interaction.replied || interaction.deferred || !markSeenInteraction(interaction.id)) {
+      return;
+    }
+
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const targetUser = interaction.options.getUser("username", true);
     const reason = interaction.options.getString("reason", true);
+    const strikesToAdd = interaction.options.getInteger("strikes") || 1;
     const attachment = interaction.options.getAttachment("attachment");
-    const guildWarnCount = getMemberWarningCount(interaction.guildId, targetUser.id) + 1;
+    const guildWarnCount = getMemberWarningCount(interaction.guildId, targetUser.id) + strikesToAdd;
     setMemberWarningCount(interaction.guildId, targetUser.id, guildWarnCount);
     saveBotState(botState);
 
@@ -81,6 +105,7 @@ module.exports = {
       fields: [
         { name: "Reason", value: reason },
         { name: "Moderator", value: `<@${interaction.user.id}>`, inline: true },
+        { name: "Strikes Added", value: `${strikesToAdd}`, inline: true },
         { name: "Total Warnings", value: `${guildWarnCount}`, inline: true },
         { name: "Strike Role", value: strikeRoleStatus, inline: true },
         ...(warnCase ? [{ name: "Case", value: `#${warnCase.number}`, inline: true }] : []),
@@ -97,39 +122,18 @@ module.exports = {
       });
     }
 
-    let postedInChannel = false;
-    if (interaction.channel && interaction.channel.isTextBased()) {
-      try {
-        await interaction.channel.send(withBrandAssets({ embeds: [warnEmbed] }));
-        postedInChannel = true;
-      } catch (error) {
-        console.error("Warn channel send failed:", error);
-      }
+    let loggedInModChannel = false;
+    const logChannel = await interaction.guild.channels
+      .fetch(config.moderationLogChannelId)
+      .catch(() => null);
+    if (logChannel && logChannel.isTextBased()) {
+      await logChannel
+        .send(withBrandAssets({ embeds: [warnEmbed] }))
+        .then(() => {
+          loggedInModChannel = true;
+        })
+        .catch((error) => console.error("Warn log send failed:", error));
     }
-
-    if (interaction.channelId !== config.moderationLogChannelId) {
-      const logChannel = await interaction.guild.channels
-        .fetch(config.moderationLogChannelId)
-        .catch(() => null);
-      if (logChannel && logChannel.isTextBased()) {
-        await logChannel
-          .send(withBrandAssets({ embeds: [warnEmbed] }))
-          .catch((error) => console.error("Warn log send failed:", error));
-      }
-    }
-
-    await sendActionLog({
-      executor: interaction.user,
-      type: "moderation",
-      guild: interaction.guild,
-      title: "Moderator Command",
-      description: `/warn used by <@${interaction.user.id}>`,
-      fields: [
-        { name: "Target", value: `<@${targetUser.id}>`, inline: true },
-        { name: "Total Warnings", value: `${guildWarnCount}`, inline: true },
-        { name: "Strike Role", value: strikeRoleStatus, inline: true }
-      ]
-    });
 
     if (guildWarnCount >= 3) {
       const banPromptEmbed = createCoolEmbed({
@@ -143,10 +147,10 @@ module.exports = {
         fields: [
           { name: "Latest Warn Reason", value: reason, inline: false },
           {
-            name: "Channel Confirmation",
-            value: postedInChannel
-              ? `Sent in <#${interaction.channelId}>`
-              : `Could not send in <#${interaction.channelId}> (check channel permissions)`,
+            name: "Moderation Log",
+            value: loggedInModChannel
+              ? `Logged in <#${config.moderationLogChannelId}>`
+              : `Could not log in <#${config.moderationLogChannelId}>`,
             inline: false
           }
         ],
@@ -166,24 +170,17 @@ module.exports = {
 
       await interaction.editReply(
         withBrandAssets({
-          embeds: postedInChannel ? [banPromptEmbed] : [warnEmbed, banPromptEmbed],
+          embeds: [banPromptEmbed],
           components: [banPromptRow]
         })
       );
       return;
     }
 
-    if (postedInChannel) {
-      await interaction.editReply({
-        content: `Warned <@${targetUser.id}> (Warning #${guildWarnCount} — ${strikeRoleStatus}). Confirmation sent in <#${interaction.channelId}>.`
-      });
-    } else {
-      await interaction.editReply(
-        withBrandAssets({
-          content: `Warned <@${targetUser.id}> (Warning #${guildWarnCount} — ${strikeRoleStatus}). Could not post in <#${interaction.channelId}>, showing confirmation here instead.`,
-          embeds: [warnEmbed]
-        })
-      );
-    }
+    await interaction.editReply({
+      content: loggedInModChannel
+        ? `Warned <@${targetUser.id}> (+${strikesToAdd} strike${strikesToAdd === 1 ? "" : "s"}, total: ${guildWarnCount} — ${strikeRoleStatus}). Logged in <#${config.moderationLogChannelId}>.`
+        : `Warned <@${targetUser.id}> (+${strikesToAdd} strike${strikesToAdd === 1 ? "" : "s"}, total: ${guildWarnCount} — ${strikeRoleStatus}). Could not post in <#${config.moderationLogChannelId}>.`
+    });
   }
 };

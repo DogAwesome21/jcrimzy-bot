@@ -1,7 +1,7 @@
 "use strict";
 
 const { ChannelType, SlashCommandBuilder, MessageFlags } = require("discord.js");
-const { recordCase } = require("../../features/moderation/cases");
+const { casesForUser, recordCase } = require("../../features/moderation/cases");
 const {
   clearWarnStrikeRoles,
   getMemberWarningCount,
@@ -11,6 +11,7 @@ const { sendActionLog } = require("../../services/actionLog");
 const { botState, saveBotState } = require("../../services/storage");
 const { createCoolEmbed } = require("../../utils/embeds");
 const { describeChannelProblem } = require("../../utils/targetChannel");
+const { truncateForEmbed } = require("../../utils/text");
 const { COLORS } = require("../../constants/colors");
 
 const data = new SlashCommandBuilder()
@@ -83,7 +84,7 @@ const data = new SlashCommandBuilder()
   .addSubcommand((sub) =>
     sub
       .setName("warnings")
-      .setDescription("View warning count for a member.")
+      .setDescription("View warning count, reasons, and moderators for a member.")
       .addUserOption((option) =>
         option.setName("user").setDescription("Target member").setRequired(true)
       )
@@ -264,12 +265,50 @@ module.exports = {
     if (sub === "warnings") {
       const targetUser = interaction.options.getUser("user", true);
       const count = getMemberWarningCount(interaction.guildId, targetUser.id);
+      const warnCases = casesForUser(targetUser.id)
+        .filter((entry) => entry.type === "warn")
+        .slice()
+        .reverse();
+
+      const lines = [
+        `${targetUser} currently has **${count}** active warning${count === 1 ? "" : "s"}.`
+      ];
+
+      if (warnCases.length) {
+        lines.push("", count === 0 ? "**Past Warnings (Cleared):**" : "**Warning History:**");
+        let usedLength = lines.join("\n").length;
+        let shown = 0;
+
+        for (const entry of warnCases) {
+          const modText = entry.moderatorId
+            ? `<@${entry.moderatorId}>`
+            : entry.moderatorName || "Unknown";
+          const timeText = entry.createdAt
+            ? ` (<t:${Math.floor(entry.createdAt / 1000)}:R>)`
+            : "";
+          const reasonText = truncateForEmbed(entry.reason || "No reason recorded", 250);
+          const block = `**#${entry.number}** — Warned by ${modText}${timeText}\nReason: ${reasonText}`;
+          if (usedLength + block.length + 1 > 3800) break;
+          lines.push(block);
+          usedLength += block.length + 1;
+          shown += 1;
+        }
+
+        if (shown < warnCases.length) {
+          lines.push(`...and ${warnCases.length - shown} older warning case(s).`);
+        }
+      } else if (count > 0) {
+        lines.push("", "No warning case details recorded.");
+      } else {
+        lines.push("", "No warning history found.");
+      }
+
       await interaction.reply({
         embeds: [
           createCoolEmbed({
             user: interaction.user,
             title: "Warning Lookup",
-            description: `${targetUser} currently has **${count}** warnings.`,
+            description: lines.join("\n"),
             color: COLORS.brand,
             thumbnail: targetUser.displayAvatarURL({ size: 256 })
           })

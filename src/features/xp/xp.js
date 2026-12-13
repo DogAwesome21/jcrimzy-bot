@@ -29,11 +29,8 @@ const getLevelFromXp = (xp) => {
 };
 
 const levelToXp = (level) => {
-  let xp = 0;
-  for (let i = 0; i < level; i++) {
-    xp += xpNeeded(i);
-  }
-  return xp;
+  const safeLevel = Math.max(0, Math.floor(level));
+  return safeLevel <= 0 ? 0 : xpNeeded(safeLevel);
 };
 
 const randomXpGain = () =>

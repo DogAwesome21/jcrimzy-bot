@@ -6,6 +6,7 @@ const { sendActionLog } = require("../../services/actionLog");
 const fmt = require("../../services/logFormat");
 const { saveTicketState, ticketState } = require("../../services/storage");
 const { findAuditExecutor } = require("../../services/auditLog");
+const websiteApi = require("../../services/websiteApi");
 const { AuditLogEvent } = require("discord.js");
 
 module.exports = {
@@ -18,6 +19,13 @@ module.exports = {
       maxAgeMs: 10000
     });
     if (kick) recordAuditCase({ type: "kick", user: member.user, found: kick, botId: client.user.id });
+
+    if (websiteApi.isConfigured()) {
+      websiteApi.syncRoles(member.id, [], false).catch((error) => {
+        if (error && error.status === 404) return;
+        console.warn(`[website-sync] Leave role sync skipped for ${member.id}: ${error.message}`);
+      });
+    }
     await sendActionLog({
       guild: member.guild,
       type: "leave",

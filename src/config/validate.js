@@ -33,7 +33,9 @@ const ID_VARIABLES = [
   "REPORT_CATEGORY_ID",
   "APPEAL_CATEGORY_ID",
   "PARTNERSHIP_CATEGORY_ID",
-  "KILL_TICKET_CATEGORY_ID"
+  "KILL_TICKET_CATEGORY_ID",
+  "WEBSITE_STAFF_REVIEW_CHANNEL_ID",
+  "WEBSITE_ANNOUNCEMENT_CHANNEL_ID"
 ];
 
 const TOKEN_VARIABLES = ["DISCORD_TOKEN", "TOKEN", "BOT_TOKEN"];
@@ -80,11 +82,29 @@ const validateConfig = (env = process.env, { requireToken = true } = {}) => {
     }
   }
 
+  const websiteUrl = (env.WEBSITE_URL || env.JCRIMZY_WEBSITE_URL || "").trim();
+  const websiteKey = (env.WEBSITE_BOT_API_KEY || env.BOT_API_KEY || "").trim();
+  if (websiteUrl) {
+    try {
+      const parsed = new URL(websiteUrl);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        errors.push("WEBSITE_URL must start with https:// or http://.");
+      }
+    } catch {
+      errors.push("WEBSITE_URL is set but is not a valid URL.");
+    }
+    if (!websiteKey) {
+      warnings.push("WEBSITE_URL is set without WEBSITE_BOT_API_KEY; website sync stays off.");
+    }
+  } else if (websiteKey) {
+    warnings.push("WEBSITE_BOT_API_KEY is set without WEBSITE_URL; website sync stays off.");
+  }
+
   const hasSyncLogin =
     (env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL) &&
     (env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN);
   if (hasSyncLogin && !(env.WEBSYNC_SECRET && env.WEBSYNC_SECRET.trim())) {
-    warnings.push("The website link needs WEBSYNC_SECRET as well; it stays off until that is set.");
+    warnings.push("The legacy Upstash website link needs WEBSYNC_SECRET as well; it stays off until that is set.");
   }
 
   return { ok: errors.length === 0, errors, warnings, tokenSource };

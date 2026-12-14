@@ -8,6 +8,7 @@ const presence = require("../presence");
 const settingsService = require("../settingsService");
 const { BoundedMap } = require("../../utils/BoundedMap");
 const { canEditSetting, getAccessLevel } = require("./access");
+const { NOTIFICATION_HANDLERS } = require("./notifications");
 const { getSecret } = require("./upstash");
 
 const SNOWFLAKE = /^\d{15,25}$/;
@@ -192,11 +193,28 @@ const HANDLERS = {
   addNote: { run: addNote, needs: "canModerate" }
 };
 
-const processJob = async (client, guild, raw) => {
-  const job = unwrap(raw);
+const processStructuredJob = async (client, guild, job) => {
   if (!job || typeof job !== "object" || !JOB_ID.test(String(job.id))) return null;
   if (handled.has(job.id)) return null;
   handled.set(job.id, true);
+
+  const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+
+  // Website-initiated notification delivery jobs (already authenticated by the Website Bot API key)
+  if (Object.prototype.hasOwnProperty.call(NOTIFICATION_HANDLERS, job.type)) {
+    try {
+      const outcome = await NOTIFICATION_HANDLERS[job.type]({ client, guild, payload });
+      return { id: job.id, type: job.type, isNotification: true, result: { ...outcome, at: Date.now() } };
+    } catch (error) {
+      console.error(`Website notification job ${job.type} failed:`, error);
+      return {
+        id: job.id,
+        type: job.type,
+        isNotification: true,
+        result: { ...fail(error.message || "Notification delivery failed."), at: Date.now() }
+      };
+    }
+  }
 
   const result = await (async () => {
     const handler = HANDLERS[job.type];
@@ -205,7 +223,6 @@ const processJob = async (client, guild, raw) => {
     if (!Number.isFinite(job.at) || Date.now() - job.at > JOB_MAX_AGE_MS) {
       return fail("That request expired before the bot picked it up. Please try again.");
     }
-    const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
     const level = await getAccessLevel(guild, by);
     if (!level[handler.needs]) return fail("You don't have access to do that.");
     try {
@@ -216,7 +233,13 @@ const processJob = async (client, guild, raw) => {
     }
   })();
 
-  return { id: job.id, type: job.type, result: { ...result, at: Date.now() } };
+  return { id: job.id, type: job.type, isNotification: false, result: { ...result, at: Date.now() } };
 };
 
-module.exports = { processJob };
+const processJob = async (client, guild, raw) => {
+  const job = unwrap(raw);
+  if (!job) return null;
+  return processStructuredJob(client, guild, job);
+};
+
+module.exports = { processJob, processStructuredJob };

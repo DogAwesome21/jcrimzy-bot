@@ -11,6 +11,16 @@ const {
 const { recordAuditCase } = require("../../features/moderation/cases");
 const fmt = require("../../services/logFormat");
 const { alertRoleGiven } = require("../../features/alerts/alerts");
+const websiteApi = require("../../services/websiteApi");
+
+const syncMemberRolesToWebsite = (member) => {
+  if (!websiteApi.isConfigured()) return;
+  const roleIds = [...member.roles.cache.keys()].filter((id) => id !== member.guild.id);
+  websiteApi.syncRoles(member.id, roleIds, true).catch((error) => {
+    if (error && error.status === 404) return;
+    console.warn(`[website-sync] Role sync skipped for ${member.id}: ${error.message}`);
+  });
+};
 
 const recentRoleChanges = new Map();
 const isDuplicateRoleChange = (signature) => {
@@ -119,6 +129,7 @@ const logRoles = async (member, added, removed, found) => {
   if (isDuplicateRoleChange(signature)) return;
 
   alertRoleGiven(member, added, found);
+  syncMemberRolesToWebsite(member);
 
   const fields = [fmt.userField(member.user)];
   if (added.length) fields.push({ name: "Added", value: fmt.roleMentions(added), inline: false });

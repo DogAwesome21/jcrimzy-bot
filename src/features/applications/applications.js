@@ -5,25 +5,40 @@ const config = require("../../config/index");
 const { createCoolEmbed } = require("../../utils/embeds");
 const { COLORS } = require("../../constants/colors");
 
+const buildApplyUrl = (type) => {
+  const raw = String(config.applicationsWebsiteUrl || "https://jcrimzy.com").trim();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.pathname && parsed.pathname !== "/" && type !== "staff") {
+      return raw;
+    }
+    const base = parsed.origin;
+    return type === "staff" ? `${base}/apply/event-staff-application` : `${base}/apply`;
+  } catch {
+    const clean = raw.replace(/\/+$/, "");
+    return type === "staff" ? `${clean}/apply/event-staff-application` : `${clean}/apply`;
+  }
+};
+
 const createApplicationSetupPayload = ({ type }) => {
   const isStaff = type === "staff";
-  const title = isStaff ? "🛡️ Staff Applications" : "🏆 Player Applications";
+  const title = isStaff ? "Staff Applications" : "Player Applications";
   const description = isStaff
-    ? "Staff Applications are now open!"
-    : "Player Applications are now open!";
+    ? "Staff applications are open on the Jcrimzy Events portal."
+    : "Player applications are open on the Jcrimzy Events portal.";
 
   const embed = createCoolEmbed({
     title,
-    description: `${description}\n\nClick **Apply** below to open the application page on our website.`,
+    description: `${description}\n\nClick **Apply** below to sign in with Discord, submit your application, and track review updates on your dashboard.`,
     color: COLORS.brand,
     thumbnail: config.rulesThumbnailUrl
   }).setFooter({ text: "Jcrimzy Events Applications" });
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setLabel("Apply")
+      .setLabel(isStaff ? "Apply for Staff" : "Apply Now")
       .setStyle(ButtonStyle.Link)
-      .setURL(config.applicationsWebsiteUrl)
+      .setURL(buildApplyUrl(type))
   );
 
   return { embed, row };
@@ -72,6 +87,7 @@ const getAbsenceFieldValue = (embed, fieldName) => {
 };
 
 module.exports = {
+  buildApplyUrl,
   createApplicationSetupPayload,
   createAbsenceSetupPayload,
   createAbsenceReviewButtons,

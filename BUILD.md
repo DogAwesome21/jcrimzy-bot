@@ -53,7 +53,7 @@ Every file needs a clear purpose. No empty or speculative modules. Split by resp
   share an event. The loader catches and logs listener errors.
 - **Loading is strict:** a module that fails to load or a duplicate command name stops startup. Never skip modules.
 - **New commands** need `node deploy-commands.js --guild 1437011415478304801` once. Discord
-  allows 100 commands; there are 95 now. Deploy refuses to remove live commands without `--allow-remove`.
+  allows 100 commands; there are 96 now. Deploy refuses to remove live commands without `--allow-remove`.
 
 ## Config
 
@@ -157,11 +157,12 @@ Partnership manager role inside a partnership ticket, and posts with `allowedMen
 
 ## Sudo roles
 
-`SUDO_ROLE_IDS` in `.env` (comma-separated role IDs, read into `config.sudoRoleIds` in `src/config/index.js`) lists
-roles that pass every role requirement. `memberHasRole` in `src/utils/discord.js` is the single gate, so new
-role checks must use it. Sudo roles are also added to new ticket channels (`ticketRoles.js`), the automod exempt
-list, the Partnership ad check and the gambling admin check. They are not in the settings registry or the
-website on purpose. Discord's own permission checks (Ban Members and similar) are not affected.
+`SUDO_ROLE_IDS` in `.env` (comma-separated role IDs, read into `config.sudoRoleIds` in `src/config/index.js`) plus
+runtime additions/removals saved in `botState.sudoRoles` via `/sudo role` (`src/commands/moderation/sudo.js`,
+`access: "owner"`) list roles that pass every role requirement. `memberHasRole` in `src/utils/discord.js` is the
+single gate, so new role checks must use it. Sudo roles are also added to new ticket channels (`ticketRoles.js`),
+the automod exempt list, the Partnership ad check and the gambling admin check. They are not in the settings registry
+or the website on purpose. Discord's own permission checks (Ban Members and similar) are not affected.
 
 ## Staff alerts (DMs)
 

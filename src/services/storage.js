@@ -1,6 +1,7 @@
 "use strict";
 
 const config = require("../config");
+const { readIdListEnv } = require("../config/env");
 const { StateFileError, readJsonStrict, writeJsonAtomic } = require("../utils/jsonFile");
 
 const loadTicketState = () => {
@@ -38,6 +39,7 @@ const loadBotState = () => {
     reminders: [],
     events: {},
     sheetNotifications: {},
+    sudoRoles: { added: [], removed: [] },
     security: { compromisedKicks: 0 }
   };
 
@@ -67,6 +69,14 @@ const loadBotState = () => {
       parsed.sheetNotifications && typeof parsed.sheetNotifications === "object"
         ? parsed.sheetNotifications
         : {},
+    sudoRoles: {
+      added: Array.isArray(parsed.sudoRoles?.added)
+        ? parsed.sudoRoles.added.filter((id) => /^\d{15,25}$/.test(id))
+        : [],
+      removed: Array.isArray(parsed.sudoRoles?.removed)
+        ? parsed.sudoRoles.removed.filter((id) => /^\d{15,25}$/.test(id))
+        : []
+    },
     security: { ...defaults.security, ...(parsed.security || {}) }
   };
 };
@@ -76,6 +86,36 @@ const saveBotState = (state) => {
 };
 
 const botState = loadBotState();
+
+const syncSudoRoleIds = () => {
+  const envIds = readIdListEnv("SUDO_ROLE_IDS");
+  const removed = new Set(botState.sudoRoles.removed);
+  const added = botState.sudoRoles.added;
+  config.sudoRoleIds = [...new Set([...envIds.filter((id) => !removed.has(id)), ...added])];
+  return config.sudoRoleIds;
+};
+
+syncSudoRoleIds();
+
+const addSudoRoleId = (roleId) => {
+  const envIds = readIdListEnv("SUDO_ROLE_IDS");
+  botState.sudoRoles.removed = botState.sudoRoles.removed.filter((id) => id !== roleId);
+  if (!envIds.includes(roleId) && !botState.sudoRoles.added.includes(roleId)) {
+    botState.sudoRoles.added.push(roleId);
+  }
+  saveBotState(botState);
+  return syncSudoRoleIds();
+};
+
+const removeSudoRoleId = (roleId) => {
+  const envIds = readIdListEnv("SUDO_ROLE_IDS");
+  botState.sudoRoles.added = botState.sudoRoles.added.filter((id) => id !== roleId);
+  if (envIds.includes(roleId) && !botState.sudoRoles.removed.includes(roleId)) {
+    botState.sudoRoles.removed.push(roleId);
+  }
+  saveBotState(botState);
+  return syncSudoRoleIds();
+};
 
 const loadCaseState = () => {
   const parsed = readJsonStrict(config.casesFile);
@@ -116,5 +156,8 @@ module.exports = {
   loadCaseState,
   saveCaseState,
   caseState,
-  getGuildBucket
+  getGuildBucket,
+  syncSudoRoleIds,
+  addSudoRoleId,
+  removeSudoRoleId
 };

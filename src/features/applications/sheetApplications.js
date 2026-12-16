@@ -1,11 +1,17 @@
 "use strict";
 
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder
+} = require("discord.js");
 const { withBrandAssets } = require("../../../brand-assets");
 const { getClient } = require("../../client/instance");
 const config = require("../../config/index");
 const { COLORS } = require("../../constants/colors");
 const { sendActionLog } = require("../../services/actionLog");
+const { botState, getGuildBucket, saveBotState } = require("../../services/storage");
 const { fetchUserSafe } = require("../../utils/discord");
 const { createCoolEmbed } = require("../../utils/embeds");
 const { createRuntimeId, truncateForEmbed } = require("../../utils/text");
@@ -17,19 +23,23 @@ const SHEET_ID_ONLY = /^[a-zA-Z0-9_-]{20,}$/;
 const JOB_TTL_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15000;
 const SHEET_PROCESS_DELAY_MS = 1000;
+const LIST_PAGE_SIZE = 25;
 const TRUTHY_FLAGS = new Set(["true", "yes", "1", "checked", "x"]);
 const FALSY_FLAGS = new Set(["", "false", "no", "0", "unchecked"]);
 
 const pendingSheetAppJobs = new Map();
 
-const buildSheetCsvUrl = (rawInput) => {
+const parseSheetRef = (rawInput) => {
   const raw = String(rawInput || "").trim();
   if (!raw) {
     throw new Error("No Google Sheet link or ID was provided.");
   }
 
   if (SHEET_ID_ONLY.test(raw)) {
-    return `https://docs.google.com/spreadsheets/d/${raw}/export?format=csv`;
+    return {
+      csvUrl: `https://docs.google.com/spreadsheets/d/${raw}/export?format=csv`,
+      sheetKey: raw
+    };
   }
 
   let parsed;
@@ -53,7 +63,11 @@ const buildSheetCsvUrl = (rawInput) => {
       );
     }
     parsed.searchParams.set("output", "csv");
-    return parsed.toString();
+    const pubMatch = parsed.pathname.match(/\/spreadsheets\/d\/e\/([a-zA-Z0-9_-]+)/);
+    return {
+      csvUrl: parsed.toString(),
+      sheetKey: pubMatch ? `pub:${pubMatch[1]}` : parsed.toString()
+    };
   }
 
   const match = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
@@ -65,11 +79,17 @@ const buildSheetCsvUrl = (rawInput) => {
   const gidFromQuery = parsed.searchParams.get("gid");
   const gidFromHash = parsed.hash ? parsed.hash.match(/gid=(\d+)/)?.[1] : null;
   const gid = gidFromQuery || gidFromHash;
+  const validGid = gid && /^\d+$/.test(gid) ? gid : null;
 
-  return gid && /^\d+$/.test(gid)
-    ? `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${gid}`
-    : `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
+  return {
+    csvUrl: validGid
+      ? `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${validGid}`
+      : `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`,
+    sheetKey: validGid && validGid !== "0" ? `${sheetId}:${validGid}` : sheetId
+  };
 };
+
+const buildSheetCsvUrl = (rawInput) => parseSheetRef(rawInput).csvUrl;
 
 const parseCsv = (rawText) => {
   const text = String(rawText || "").replace(/^\uFEFF/, "");
@@ -170,6 +190,13 @@ const getRowDecision = (accepted, denied) => {
   return { status: "pending", label: "Pending" };
 };
 
+const pickLatestField = (rows, field) => {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index][field]) return rows[index][field];
+  }
+  return "";
+};
+
 const parseSheetApplications = (csvText) => {
   const rows = parseCsv(csvText);
   if (!rows.length) {
@@ -209,7 +236,7 @@ const parseSheetApplications = (csvText) => {
     throw new Error("Could not find an 'Accepted' or 'Denied' column in the sheet.");
   }
 
-  const byUserId = new Map();
+  const groupedByUserId = new Map();
   const manualReview = [];
   let totalRows = 0;
   let blankId = 0;
@@ -248,43 +275,63 @@ const parseSheetApplications = (csvText) => {
     }
 
     const userId = parsedId.userId;
-
-    if (accepted && denied) {
-      conflicting += 1;
-      continue;
+    if (!groupedByUserId.has(userId)) {
+      groupedByUserId.set(userId, []);
     }
-
-    const existing = byUserId.get(userId);
-    if (existing) {
-      duplicates += 1;
-      if (existing.status === "accepted") {
-        if (accepted && discordUsername && !existing.discordUsername) {
-          existing.discordUsername = discordUsername;
-        }
-        if (accepted && minecraftUsername && !existing.minecraftUsername) {
-          existing.minecraftUsername = minecraftUsername;
-        }
-        continue;
-      }
-      if (!accepted) {
-        continue;
-      }
-    }
-
-    if (!accepted && !denied) {
-      pending += 1;
-      continue;
-    }
-
-    byUserId.set(userId, {
-      userId,
-      status: accepted ? "accepted" : "denied",
+    groupedByUserId.get(userId).push({
+      accepted,
+      denied,
       discordUsername,
       minecraftUsername
     });
   }
 
-  const entries = [...byUserId.values()];
+  const entries = [];
+  for (const [userId, userRows] of groupedByUserId) {
+    if (userRows.length > 1) {
+      duplicates += userRows.length - 1;
+    }
+
+    const acceptedRows = userRows.filter((row) => row.accepted && !row.denied);
+    const conflictRows = userRows.filter((row) => row.accepted && row.denied);
+    const deniedRows = userRows.filter((row) => row.denied && !row.accepted);
+
+    if (acceptedRows.length) {
+      entries.push({
+        userId,
+        status: "accepted",
+        discordUsername:
+          pickLatestField(acceptedRows, "discordUsername") ||
+          pickLatestField(userRows, "discordUsername"),
+        minecraftUsername:
+          pickLatestField(acceptedRows, "minecraftUsername") ||
+          pickLatestField(userRows, "minecraftUsername")
+      });
+      continue;
+    }
+
+    if (conflictRows.length) {
+      conflicting += 1;
+      continue;
+    }
+
+    if (deniedRows.length) {
+      entries.push({
+        userId,
+        status: "denied",
+        discordUsername:
+          pickLatestField(deniedRows, "discordUsername") ||
+          pickLatestField(userRows, "discordUsername"),
+        minecraftUsername:
+          pickLatestField(deniedRows, "minecraftUsername") ||
+          pickLatestField(userRows, "minecraftUsername")
+      });
+      continue;
+    }
+
+    pending += 1;
+  }
+
   const acceptedCount = entries.filter((entry) => entry.status === "accepted").length;
   const deniedCount = entries.filter((entry) => entry.status === "denied").length;
 
@@ -304,8 +351,8 @@ const parseSheetApplications = (csvText) => {
   };
 };
 
-const fetchSheetApplications = async (sheetInput) => {
-  const csvUrl = buildSheetCsvUrl(sheetInput);
+const fetchSheetCsv = async (sheetInput) => {
+  const { csvUrl, sheetKey } = parseSheetRef(sheetInput);
   let response;
 
   try {
@@ -344,24 +391,62 @@ const fetchSheetApplications = async (sheetInput) => {
     );
   }
 
-  return parseSheetApplications(body);
+  return { csvText: body, sheetKey };
+};
+
+const fetchSheetApplications = async (sheetInput) => {
+  const { csvText, sheetKey } = await fetchSheetCsv(sheetInput);
+  return { ...parseSheetApplications(csvText), sheetKey };
+};
+
+const getSheetNotificationMap = (guildId, sheetKey) => {
+  const guildBucket = getGuildBucket(botState.sheetNotifications, guildId);
+  if (!guildBucket[sheetKey] || typeof guildBucket[sheetKey] !== "object") {
+    guildBucket[sheetKey] = {};
+  }
+  return guildBucket[sheetKey];
+};
+
+const hasSheetNotification = (notifiedMap, userId, status, roleId) => {
+  if (!notifiedMap || !userId || !roleId) return false;
+  const bucket = notifiedMap[userId] && notifiedMap[userId][status];
+  return Boolean(bucket && typeof bucket === "object" && bucket[roleId]);
+};
+
+const markSheetNotified = (guildId, sheetKey, userId, status, roleId) => {
+  if (!guildId || !sheetKey || !userId || !roleId) return;
+  const map = getSheetNotificationMap(guildId, sheetKey);
+  if (!map[userId] || typeof map[userId] !== "object") {
+    map[userId] = {};
+  }
+  if (!map[userId][status] || typeof map[userId][status] !== "object") {
+    map[userId][status] = {};
+  }
+  map[userId][status][roleId] = Date.now();
+  saveBotState(botState);
 };
 
 const collectSheetAppTargets = async (
   guild,
   entries,
-  { status, roleId, skipExisting, amount = null }
+  { sheetKey, status, roleId, cacheRoleId, skipExisting, amount = null }
 ) => {
   const membersFetched = await guild.members
     .fetch()
     .then(() => true)
     .catch(() => false);
 
+  const scopeRoleId = cacheRoleId || roleId;
+  const acceptedIds = new Set(
+    entries.filter((entry) => entry.status === "accepted").map((entry) => entry.userId)
+  );
+  const notifiedMap = sheetKey ? getSheetNotificationMap(guild.id, sheetKey) : {};
   const matched = entries.filter((entry) => entry.status === status);
   const eligible = [];
   let notInServer = 0;
   let bots = 0;
   let alreadyHasRole = 0;
+  let alreadyNotified = 0;
 
   for (const entry of matched) {
     const member =
@@ -375,6 +460,20 @@ const collectSheetAppTargets = async (
 
     if (member.user.bot) {
       bots += 1;
+      continue;
+    }
+
+    if (
+      status === "denied" &&
+      (acceptedIds.has(entry.userId) ||
+        hasSheetNotification(notifiedMap, entry.userId, "accepted", scopeRoleId))
+    ) {
+      alreadyNotified += 1;
+      continue;
+    }
+
+    if (skipExisting && hasSheetNotification(notifiedMap, entry.userId, status, scopeRoleId)) {
+      alreadyNotified += 1;
       continue;
     }
 
@@ -400,18 +499,25 @@ const collectSheetAppTargets = async (
     matchedCount: matched.length,
     notInServer,
     bots,
-    alreadyHasRole
+    alreadyHasRole,
+    alreadyNotified
   };
 };
 
-const createSheetAppConfirmRow = (jobId) =>
+const createSheetAppConfirmRow = (job) =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setCustomId(`sheetapps:confirm:${jobId}`)
-      .setLabel("Confirm")
-      .setStyle(ButtonStyle.Success),
+      .setCustomId(`sheetapps:confirm:${job.id}`)
+      .setLabel(`Confirm (${job.targets.length})`)
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(job.targets.length === 0),
     new ButtonBuilder()
-      .setCustomId(`sheetapps:cancel:${jobId}`)
+      .setCustomId(`sheetapps:list:${job.id}:0`)
+      .setLabel(`View / Edit List (${job.targets.length})`)
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(job.targets.length === 0),
+    new ButtonBuilder()
+      .setCustomId(`sheetapps:cancel:${job.id}`)
       .setLabel("Cancel")
       .setStyle(ButtonStyle.Danger)
   );
@@ -458,17 +564,23 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
       : "Confirm Sheet Applications Run";
   const statusLabel = job.status === "accepted" ? "Accepted" : "Denied";
   const etaMs = Math.max(0, (job.targets.length - 1) * SHEET_PROCESS_DELAY_MS);
+  const previewLimit = dryRun ? 40 : 20;
   const targetPreview = job.targets.length
     ? job.targets
-        .slice(0, 20)
+        .slice(0, previewLimit)
         .map((target) => `<@${target.userId}>`)
-        .join(", ")
+        .join(", ") +
+      (job.targets.length > previewLimit ? ` ...(+${job.targets.length - previewLimit} more)` : "")
     : "No targets";
   const toProcessText =
     job.amount && job.summary.eligibleCount > job.targets.length
       ? `${job.targets.length} of ${job.summary.eligibleCount} eligible (limit ${job.amount})`
       : `${job.targets.length}`;
-  const roleValue = job.roleId ? `<@&${job.roleId}>` : "None (Denied — DM only)";
+  const roleValue = job.roleId
+    ? `<@&${job.roleId}>`
+    : job.cacheRoleId
+      ? `None (Denied — cached for <@&${job.cacheRoleId}>)`
+      : "None (Denied — DM only)";
 
   return createCoolEmbed({
     title,
@@ -479,9 +591,9 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
       { name: "Sheet Status", value: statusLabel, inline: true },
       { name: "Role To Assign", value: roleValue, inline: true },
       { name: "To Process", value: toProcessText, inline: true },
+      { name: "Already Notified", value: `${job.summary.alreadyNotified}`, inline: true },
       { name: "Already Had Role", value: `${job.summary.alreadyHasRole}`, inline: true },
-      { name: "Not In Server", value: `${job.summary.notInServer}`, inline: true },
-      { name: "ETA", value: formatDurationShort(etaMs), inline: true },
+      { name: "Not In Server / ETA", value: `${job.summary.notInServer} / ${formatDurationShort(etaMs)}`, inline: true },
       {
         name: "Sheet Breakdown",
         value: `Rows: ${job.stats.totalRows} | Accepted: ${job.stats.acceptedCount} | Denied: ${job.stats.deniedCount} | Pending: ${job.stats.pending} | Conflict: ${job.stats.conflicting} | Blank ID: ${job.stats.blankId} | Invalid ID: ${job.stats.invalidId}`,
@@ -490,7 +602,93 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
       { name: "Targets Preview", value: truncateForEmbed(targetPreview, 1000), inline: false }
     ]
   }).setFooter({
-    text: `${SHEET_PROCESS_DELAY_MS / 1000}s between DMs | Skip existing role: ${job.roleId && job.skipExisting ? "Yes" : "No"}`
+    text: `${SHEET_PROCESS_DELAY_MS / 1000}s between DMs | Skip existing: ${job.skipExisting ? "Yes" : "No"}`
+  });
+};
+
+const createSheetAppSummaryPayload = (job, { notice = null } = {}) =>
+  withBrandAssets({
+    content: notice || null,
+    embeds: [createSheetAppPreviewEmbed(job)],
+    components: [createSheetAppConfirmRow(job)]
+  });
+
+const createSheetAppListPayload = (job, page = 0, { notice = null } = {}) => {
+  const totalPages = Math.max(1, Math.ceil(job.targets.length / LIST_PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const start = safePage * LIST_PAGE_SIZE;
+  const pageTargets = job.targets.slice(start, start + LIST_PAGE_SIZE);
+  const statusLabel = job.status === "accepted" ? "Accepted" : "Denied";
+
+  const lines = pageTargets.length
+    ? pageTargets.map((target, index) => {
+        const mcPart = target.minecraftUsername ? ` | MC: \`${target.minecraftUsername}\`` : "";
+        return `${start + index + 1}. <@${target.userId}> — \`${target.discordUsername}\`${mcPart}`;
+      })
+    : ["No applicants remain in this DM list."];
+
+  const embed = createCoolEmbed({
+    title: `DM Target List — ${statusLabel} (${job.targets.length} total)`,
+    description: truncateForEmbed(lines.join("\n"), 4000),
+    color: COLORS.brand,
+    thumbnail: config.rulesThumbnailUrl
+  }).setFooter({
+    text: `Page ${safePage + 1}/${totalPages} | Select people below to remove them before confirming`
+  });
+
+  const components = [];
+
+  if (pageTargets.length) {
+    const selectMenu = new StringSelectMenuBuilder()
+      .setCustomId(`sheetapps:remove:${job.id}:${safePage}`)
+      .setPlaceholder("Select people to remove from this DM list...")
+      .setMinValues(1)
+      .setMaxValues(pageTargets.length)
+      .addOptions(
+        pageTargets.map((target) => ({
+          label: truncateForEmbed(target.discordUsername || target.userId, 100),
+          description: truncateForEmbed(
+            `ID: ${target.userId}${target.minecraftUsername ? ` | MC: ${target.minecraftUsername}` : ""}`,
+            100
+          ),
+          value: target.userId
+        }))
+      );
+    components.push(new ActionRowBuilder().addComponents(selectMenu));
+  }
+
+  components.push(
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`sheetapps:list:${job.id}:${safePage - 1}`)
+        .setLabel("Prev")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage === 0),
+      new ButtonBuilder()
+        .setCustomId(`sheetapps:list:${job.id}:${safePage + 1}`)
+        .setLabel("Next")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage >= totalPages - 1),
+      new ButtonBuilder()
+        .setCustomId(`sheetapps:summary:${job.id}`)
+        .setLabel("Back")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`sheetapps:confirm:${job.id}`)
+        .setLabel(`Confirm (${job.targets.length})`)
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(job.targets.length === 0),
+      new ButtonBuilder()
+        .setCustomId(`sheetapps:cancel:${job.id}`)
+        .setLabel("Cancel")
+        .setStyle(ButtonStyle.Danger)
+    )
+  );
+
+  return withBrandAssets({
+    content: notice || null,
+    embeds: [embed],
+    components
   });
 };
 
@@ -499,10 +697,24 @@ const createSheetAppDmPayload = (job) => ({
   allowedMentions: { parse: [] }
 });
 
-const storeSheetAppJob = (job) => {
+const refreshJobTimeout = (job) => {
+  if (job.timeout) clearTimeout(job.timeout);
   const timeout = setTimeout(() => pendingSheetAppJobs.delete(job.id), JOB_TTL_MS);
   if (typeof timeout.unref === "function") timeout.unref();
-  pendingSheetAppJobs.set(job.id, { ...job, timeout });
+  job.timeout = timeout;
+};
+
+const storeSheetAppJob = (job) => {
+  const stored = { ...job };
+  refreshJobTimeout(stored);
+  pendingSheetAppJobs.set(job.id, stored);
+};
+
+const getSheetAppJob = (jobId) => {
+  const job = pendingSheetAppJobs.get(jobId);
+  if (!job) return null;
+  refreshJobTimeout(job);
+  return job;
 };
 
 const consumeSheetAppJob = (jobId) => {
@@ -513,11 +725,20 @@ const consumeSheetAppJob = (jobId) => {
   return job;
 };
 
+const removeTargetsFromJob = (job, userIds) => {
+  const removeSet = new Set(userIds);
+  const before = job.targets.length;
+  job.targets = job.targets.filter((target) => !removeSet.has(target.userId));
+  return before - job.targets.length;
+};
+
 const createSheetAppJob = ({
   guildId,
   channelId,
   createdById,
+  sheetKey,
   roleId,
+  cacheRoleId,
   message,
   status,
   amount,
@@ -530,7 +751,9 @@ const createSheetAppJob = ({
   guildId,
   channelId,
   createdById,
+  sheetKey,
   roleId,
+  cacheRoleId: cacheRoleId || roleId || null,
   message,
   status,
   amount,
@@ -584,6 +807,13 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
       try {
         await sendDmWithRetry(member.user, () => createSheetAppDmPayload(job));
         dmSent += 1;
+        markSheetNotified(
+          job.guildId,
+          job.sheetKey,
+          target.userId,
+          job.status,
+          job.cacheRoleId || job.roleId
+        );
       } catch (error) {
         dmFailed += 1;
         console.error(`/checkapps DM failed for ${member.user.tag} (${member.id}):`, error);
@@ -647,17 +877,29 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
 
 module.exports = {
   pendingSheetAppJobs,
+  parseSheetRef,
   buildSheetCsvUrl,
   parseCsv,
+  normalizeHeader,
+  findColumnIndex,
+  parseSheetFlag,
+  fetchSheetCsv,
   parseSheetApplications,
   fetchSheetApplications,
+  getSheetNotificationMap,
+  hasSheetNotification,
+  markSheetNotified,
   collectSheetAppTargets,
   createSheetAppConfirmRow,
   createManualReviewEmbed,
   createSheetAppPreviewEmbed,
+  createSheetAppSummaryPayload,
+  createSheetAppListPayload,
   createSheetAppDmPayload,
   storeSheetAppJob,
+  getSheetAppJob,
   consumeSheetAppJob,
+  removeTargetsFromJob,
   createSheetAppJob,
   runSheetAppJob
 };

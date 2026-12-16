@@ -7,9 +7,9 @@ const { COLORS } = require("../../constants/colors");
 const {
   collectSheetAppTargets,
   createManualReviewEmbed,
-  createSheetAppConfirmRow,
   createSheetAppJob,
   createSheetAppPreviewEmbed,
+  createSheetAppSummaryPayload,
   fetchSheetApplications,
   storeSheetAppJob
 } = require("../../features/applications/sheetApplications");
@@ -48,18 +48,18 @@ const data = new SlashCommandBuilder()
         { name: "Denied", value: "denied" }
       )
   )
+  .addRoleOption((option) =>
+    option
+      .setName("role")
+      .setDescription("Role to assign for Accepted (ignored when status is Denied)")
+      .setRequired(true)
+  )
   .addStringOption((option) =>
     option
       .setName("message")
       .setDescription("Exact DM message to send")
       .setRequired(true)
       .setMaxLength(2000)
-  )
-  .addRoleOption((option) =>
-    option
-      .setName("role")
-      .setDescription("Role to assign (required for Accepted; ignored for Denied)")
-      .setRequired(false)
   )
   .addIntegerOption((option) =>
     option
@@ -71,7 +71,7 @@ const data = new SlashCommandBuilder()
   .addBooleanOption((option) =>
     option
       .setName("skip-existing")
-      .setDescription("Skip members who already have the role (defaults to true)")
+      .setDescription("Skip already notified or role-holding members (defaults to true)")
       .setRequired(false)
   )
   .addBooleanOption((option) =>
@@ -95,25 +95,17 @@ module.exports = {
 
     const sheetInput = interaction.options.getString("sheet", true);
     const status = interaction.options.getString("status", true);
+    const role = interaction.options.getRole("role", true);
     const message = interaction.options.getString("message", true);
-    const role = interaction.options.getRole("role");
     const amount = interaction.options.getInteger("amount");
     const skipExistingOption = interaction.options.getBoolean("skip-existing");
     const skipExisting = skipExistingOption === null ? true : skipExistingOption;
     const dryRun = interaction.options.getBoolean("dry-run") || false;
 
     const isAccepted = status === "accepted";
-    const effectiveRoleId = isAccepted && role ? role.id : null;
+    const effectiveRoleId = isAccepted ? role.id : null;
 
     if (isAccepted) {
-      if (!role) {
-        await interaction.reply({
-          content: "Please provide a **role** when processing **Accepted** applicants.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
-
       const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
       if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
         await interaction.reply({
@@ -161,8 +153,10 @@ module.exports = {
     }
 
     const summary = await collectSheetAppTargets(interaction.guild, parsed.entries, {
+      sheetKey: parsed.sheetKey,
       status,
       roleId: effectiveRoleId,
+      cacheRoleId: role.id,
       skipExisting,
       amount
     });
@@ -171,7 +165,9 @@ module.exports = {
       guildId: interaction.guildId,
       channelId: interaction.channelId,
       createdById: interaction.user.id,
+      sheetKey: parsed.sheetKey,
       roleId: effectiveRoleId,
+      cacheRoleId: role.id,
       message,
       status,
       amount,
@@ -202,9 +198,9 @@ module.exports = {
                   inline: true
                 },
                 { name: "Matched In Sheet", value: `${summary.matchedCount}`, inline: true },
+                { name: "Already Notified", value: `${summary.alreadyNotified}`, inline: true },
                 { name: "Already Had Role", value: `${summary.alreadyHasRole}`, inline: true },
-                { name: "Not In Server", value: `${summary.notInServer}`, inline: true },
-                { name: "Bots Skipped", value: `${summary.bots}`, inline: true },
+                { name: "Not In Server / Bots", value: `${summary.notInServer} / ${summary.bots}`, inline: true },
                 {
                   name: "Sheet Breakdown",
                   value: `Rows: ${parsed.stats.totalRows} | Accepted: ${parsed.stats.acceptedCount} | Denied: ${parsed.stats.deniedCount} | Pending: ${parsed.stats.pending} | Conflict: ${parsed.stats.conflicting} | Blank ID: ${parsed.stats.blankId} | Invalid ID: ${parsed.stats.invalidId}`,
@@ -231,13 +227,7 @@ module.exports = {
 
     storeSheetAppJob(job);
 
-    await interaction.editReply(
-      withBrandAssets({
-        embeds: [createSheetAppPreviewEmbed(job)],
-        components: [createSheetAppConfirmRow(job.id)]
-      })
-    );
-
+    await interaction.editReply(createSheetAppSummaryPayload(job));
     await sendManualReviewNotice(interaction, manualReviewEmbed);
   }
 };

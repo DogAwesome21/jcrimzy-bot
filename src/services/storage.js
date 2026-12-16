@@ -37,6 +37,7 @@ const loadBotState = () => {
     giveaways: {},
     reminders: [],
     events: {},
+    sheetNotifications: {},
     security: { compromisedKicks: 0 }
   };
 
@@ -62,6 +63,10 @@ const loadBotState = () => {
     giveaways: parsed.giveaways && typeof parsed.giveaways === "object" ? parsed.giveaways : {},
     reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
     events: parsed.events && typeof parsed.events === "object" ? parsed.events : {},
+    sheetNotifications:
+      parsed.sheetNotifications && typeof parsed.sheetNotifications === "object"
+        ? parsed.sheetNotifications
+        : {},
     security: { ...defaults.security, ...(parsed.security || {}) }
   };
 };

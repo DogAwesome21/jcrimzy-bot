@@ -53,7 +53,7 @@ Every file needs a clear purpose. No empty or speculative modules. Split by resp
   share an event. The loader catches and logs listener errors.
 - **Loading is strict:** a module that fails to load or a duplicate command name stops startup. Never skip modules.
 - **New commands** need `node deploy-commands.js --guild 1437011415478304801` once. Discord
-  allows 100 commands; there are 94 now. Deploy refuses to remove live commands without `--allow-remove`.
+  allows 100 commands; there are 95 now. Deploy refuses to remove live commands without `--allow-remove`.
 
 ## Config
 
@@ -175,24 +175,32 @@ unbanned, or a message is deleted (one or in bulk) in the moderation log channel
 - Owner, staff and manager roles are always watched. They are read from `config` when an alert fires.
 - Alerts never throw and are never awaited by the handlers. A failed DM (closed DMs) is logged and skipped.
 
-## Sheet applications (`/checkapps`)
+## Sheet applications (`/checkapps`) and whitelist (`/whitelist`)
 
 `src/commands/applications/checkapps.js` (`access: "owner"`), `src/features/applications/sheetApplications.js`,
 and `src/interactions/applications/sheetAppButtons.js` (`sheetapps:` prefix) read an applications Google Sheet as
 CSV with Node's built-in `fetch` (no extra dependencies), optionally assign a role, and DM each matching applicant.
 
-- **Sheet access:** `sheet` (Google Sheet link or ID) and `status` (`Accepted` or `Denied`) are required options on
-  `/checkapps`. The sheet must be shared as "Anyone with the link" (Viewer) or published to web as CSV.
-- **Role handling:** `role` is required when `status` is `Accepted`; when `status` is `Denied`, no role is assigned.
-  `amount` optionally caps how many eligible applicants are processed.
+- **Sheet access:** `sheet` (Google Sheet link or ID), `status` (`Accepted` or `Denied`), `role`, and `message` are
+  required options on `/checkapps`. The sheet must be shared as "Anyone with the link" (Viewer) or published to web
+  as CSV.
+- **Role handling:** `role` is always required by the command; when `status` is `Denied`, `role` is ignored and no role
+  is assigned. `amount` optionally caps how many eligible applicants are processed.
 - **Columns:** Matches `Discord Id` (strictly numeric 15-25 digit snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`).
   Blank or non-numeric Discord IDs are flagged to the command runner via an ephemeral manual-review embed with the
-  applicant's username. Rows marked both `Accepted` and `Denied` are skipped as conflicts; duplicate user IDs prefer
-  `Accepted` over `Denied`.
-- **DM format:** Sends the exact plain-text `message` input from the command (no embed, images, or edits).
-- **Safety:** Skips members who already have the target role by default (`skip-existing: true`), supports
-  `dry-run: true`, confirms via `sheetapps:` buttons before acting, spaces DMs by 1 second and retries temporary
-  failures with `sendDmWithRetry`, and logs results via `sendActionLog`.
+  applicant's username. All rows per Discord ID are grouped so any valid `Accepted` row always beats `Denied` (and
+  conflicting rows never fall back to `Denied`).
+- **Notification cache & list editing:** Successful Accepted/Denied DMs are cached per guild, sheet, and selected
+  `role` in `botState.sheetNotifications` (`data/bot-state.json`). When `skip-existing` is `true` (default), members
+  already notified for that decision and role (or holding the role, for `Accepted`) are skipped, and accepted users
+  are never sent a `Denied` DM for that role. Before confirming, **View / Edit List** opens a paginated view (25 per
+  page) with a select menu to remove specific users from the pending DM list.
+- **DM format:** Sends the exact plain-text `message` input from the command (no embed, images, or edits), spaced
+  by 1 second with `sendDmWithRetry`, and logs results via `sendActionLog`.
+- **Minecraft whitelist (`/whitelist`):** `src/commands/applications/whitelist.js` (`access: "owner"`) and
+  `src/features/applications/minecraftWhitelist.js` pull Minecraft usernames from the Google Sheet (`all`, `accepted`,
+  or `not_denied`) plus optional comma-separated `extra` usernames, look up official UUIDs via Mojang's bulk API
+  (`api.mojang.com/profiles/minecraft`), and attach a ready-to-use `whitelist.json` file.
 
 ## Gambling module
 

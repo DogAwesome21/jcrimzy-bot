@@ -199,9 +199,9 @@ CSV with Node's built-in `fetch` (no extra dependencies), optionally assign a ro
 - **DM format:** Sends the exact plain-text `message` input from the command (no embed, images, or edits), spaced
   by 1 second with `sendDmWithRetry`, and logs results via `sendActionLog`.
 - **Minecraft whitelist (`/whitelist`):** `src/commands/applications/whitelist.js` (`access: "owner"`) and
-  `src/features/applications/minecraftWhitelist.js` pull Minecraft usernames from the Google Sheet (`all`, `accepted`,
-  or `not_denied`) plus optional comma-separated `extra` usernames, look up official UUIDs via Mojang's bulk API
-  (`api.mojang.com/profiles/minecraft`), and attach a ready-to-use `whitelist.json` file.
+  `src/features/applications/minecraftWhitelist.js` pull Minecraft usernames from the Google Sheet (`accepted` by
+  default, or `all` / `not_denied`) plus optional comma-separated `extra` usernames, look up official UUIDs via Mojang's
+  bulk API (`api.mojang.com/profiles/minecraft`), and attach a ready-to-use `whitelist.json` file.
 
 ## Gambling module
 

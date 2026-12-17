@@ -24,7 +24,7 @@ const formatDashedUuid = (rawId) => {
   return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}-${clean.slice(16, 20)}-${clean.slice(20)}`;
 };
 
-const extractSheetMinecraftUsernames = (csvText, includeMode = "all") => {
+const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
   const rows = parseCsv(csvText);
   if (!rows.length) {
     throw new Error("The Google Sheet appears to be empty.");
@@ -226,7 +226,7 @@ const resolveMojangProfiles = async (rawUsernames) => {
   return { entries, invalid, notFound };
 };
 
-const createWhitelistFromSheet = async ({ sheetInput, includeMode = "all", extraRaw = "" }) => {
+const createWhitelistFromSheet = async ({ sheetInput, includeMode = "accepted", extraRaw = "" }) => {
   const { csvText } = await fetchSheetCsv(sheetInput);
   const sheetResult = extractSheetMinecraftUsernames(csvText, includeMode);
   const extraUsernames = parseExtraUsernames(extraRaw);

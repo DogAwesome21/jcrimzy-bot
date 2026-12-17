@@ -36,11 +36,11 @@ const data = new SlashCommandBuilder()
   .addStringOption((option) =>
     option
       .setName("include")
-      .setDescription("Which sheet rows to include (defaults to every row)")
+      .setDescription("Which sheet rows to include (defaults to Accepted only)")
       .setRequired(false)
       .addChoices(
-        { name: "Every row in sheet", value: "all" },
         { name: "Accepted only", value: "accepted" },
+        { name: "Every row in sheet", value: "all" },
         { name: "All except Denied", value: "not_denied" }
       )
   );
@@ -61,7 +61,7 @@ module.exports = {
 
     const sheetInput = interaction.options.getString("sheet", true);
     const extraRaw = interaction.options.getString("extra") || "";
-    const includeMode = interaction.options.getString("include") || "all";
+    const includeMode = interaction.options.getString("include") || "accepted";
 
     let result;
     try {

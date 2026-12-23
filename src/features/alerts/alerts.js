@@ -8,7 +8,7 @@ const fmt = require("../../services/logFormat");
 const { messageCache } = require("../logging/messageCache");
 const { sleep } = require("../../utils/time");
 
-const RECIPIENT_USER_IDS = ["1358964208825270352"];
+const RECIPIENT_USER_IDS;
 const EXTRA_WATCHED_ROLE_IDS = ["1503463285960478750", "1503463977932554462", "1503463189998862608", "1503463839885295797", "1503463533982257423", "1503462794509418608", "1503464391868420197", "1437107325872767087"];
 const SEND_GAP_MS = 750;
 const MAX_COPIED_EMBEDS = 10;

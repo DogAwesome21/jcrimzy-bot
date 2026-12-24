@@ -185,8 +185,10 @@ CSV with Node's built-in `fetch` (no extra dependencies), optionally assign a ro
 - **Sheet access:** `sheet` (Google Sheet link or ID), `status` (`Accepted` or `Denied`), `role`, and `message` are
   required options on `/checkapps`. The sheet must be shared as "Anyone with the link" (Viewer) or published to web
   as CSV.
-- **Role handling:** `role` is always required by the command; when `status` is `Denied`, `role` is ignored and no role
-  is assigned. `amount` optionally caps how many eligible applicants are processed.
+- **Role handling:** `role` is always required by the command; when `status` is `Accepted`, `role` is assigned to
+  eligible applicants who do not have it. When `status` is `Denied`, after verifying the user is not also
+  accepted (in the sheet or notification cache), `role` is removed if the member already holds it. `amount`
+  optionally caps how many eligible applicants are processed.
 - **Columns:** Matches `Discord Id` (strictly numeric 15-25 digit snowflake), `Accepted`, and `Denied` (`TRUE`/`FALSE`).
   Blank or non-numeric Discord IDs are flagged to the command runner via an ephemeral manual-review embed with the
   applicant's username. All rows per Discord ID are grouped so any valid `Accepted` row always beats `Denied` (and

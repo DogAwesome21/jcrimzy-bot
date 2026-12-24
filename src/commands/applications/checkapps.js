@@ -51,7 +51,7 @@ const data = new SlashCommandBuilder()
   .addRoleOption((option) =>
     option
       .setName("role")
-      .setDescription("Role to assign for Accepted (ignored when status is Denied)")
+      .setDescription("Role to assign for Accepted, or remove if held for Denied")
       .setRequired(true)
   )
   .addStringOption((option) =>
@@ -103,33 +103,33 @@ module.exports = {
     const dryRun = interaction.options.getBoolean("dry-run") || false;
 
     const isAccepted = status === "accepted";
-    const effectiveRoleId = isAccepted ? role.id : null;
+    const effectiveRoleId = role.id;
 
-    if (isAccepted) {
-      const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
-      if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
-        await interaction.reply({
-          content: "I need the **Manage Roles** permission to run this command.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
+    const botMember = interaction.guild.members.me || (await interaction.guild.members.fetchMe());
+    if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      await interaction.reply({
+        content: "I need the **Manage Roles** permission to run this command.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
 
-      if (role.managed || role.id === interaction.guild.roles.everyone.id) {
-        await interaction.reply({
-          content: "That role cannot be assigned manually.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
+    if (role.managed || role.id === interaction.guild.roles.everyone.id) {
+      await interaction.reply({
+        content: isAccepted
+          ? "That role cannot be assigned manually."
+          : "That role cannot be managed manually.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
 
-      if (botMember.roles.highest.comparePositionTo(role) <= 0) {
-        await interaction.reply({
-          content: "That role is above (or equal to) my highest role. Move my role higher first.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
+    if (botMember.roles.highest.comparePositionTo(role) <= 0) {
+      await interaction.reply({
+        content: "That role is above (or equal to) my highest role. Move my role higher first.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
     }
 
     await interaction.deferReply();
@@ -194,12 +194,16 @@ module.exports = {
                 { name: "Sheet Status", value: statusLabel, inline: true },
                 {
                   name: "Role",
-                  value: effectiveRoleId ? `<@&${effectiveRoleId}>` : "None (Denied — DM only)",
+                  value: `<@&${effectiveRoleId}>`,
                   inline: true
                 },
                 { name: "Matched In Sheet", value: `${summary.matchedCount}`, inline: true },
                 { name: "Already Notified", value: `${summary.alreadyNotified}`, inline: true },
-                { name: "Already Had Role", value: `${summary.alreadyHasRole}`, inline: true },
+                {
+                  name: isAccepted ? "Already Had Role" : "Has Role To Remove",
+                  value: `${isAccepted ? summary.alreadyHasRole : summary.hasRoleToRemove}`,
+                  inline: true
+                },
                 { name: "Not In Server / Bots", value: `${summary.notInServer} / ${summary.bots}`, inline: true },
                 {
                   name: "Sheet Breakdown",

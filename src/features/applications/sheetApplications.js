@@ -478,7 +478,7 @@ const collectSheetAppTargets = async (
     }
 
     const hasRole = roleId ? member.roles.cache.has(roleId) : false;
-    if (roleId && skipExisting && hasRole) {
+    if (status === "accepted" && roleId && skipExisting && hasRole) {
       alreadyHasRole += 1;
       continue;
     }
@@ -492,6 +492,7 @@ const collectSheetAppTargets = async (
   }
 
   const targets = amount ? eligible.slice(0, amount) : eligible;
+  const hasRoleToRemove = targets.filter((target) => target.alreadyHasRole).length;
 
   return {
     targets,
@@ -500,6 +501,7 @@ const collectSheetAppTargets = async (
     notInServer,
     bots,
     alreadyHasRole,
+    hasRoleToRemove,
     alreadyNotified
   };
 };
@@ -576,11 +578,17 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
     job.amount && job.summary.eligibleCount > job.targets.length
       ? `${job.targets.length} of ${job.summary.eligibleCount} eligible (limit ${job.amount})`
       : `${job.targets.length}`;
+  const isAccepted = job.status === "accepted";
+  const roleFieldName = isAccepted ? "Role To Assign" : "Role To Remove (If Held)";
   const roleValue = job.roleId
     ? `<@&${job.roleId}>`
     : job.cacheRoleId
       ? `None (Denied — cached for <@&${job.cacheRoleId}>)`
       : "None (Denied — DM only)";
+  const roleCountFieldName = isAccepted ? "Already Had Role" : "Has Role To Remove";
+  const roleCountValue = isAccepted
+    ? `${job.summary.alreadyHasRole}`
+    : `${job.targets.filter((target) => target.alreadyHasRole).length}`;
 
   return createCoolEmbed({
     title,
@@ -589,10 +597,10 @@ const createSheetAppPreviewEmbed = (job, { dryRun = false, started = false } = {
     thumbnail: config.rulesThumbnailUrl,
     fields: [
       { name: "Sheet Status", value: statusLabel, inline: true },
-      { name: "Role To Assign", value: roleValue, inline: true },
+      { name: roleFieldName, value: roleValue, inline: true },
       { name: "To Process", value: toProcessText, inline: true },
       { name: "Already Notified", value: `${job.summary.alreadyNotified}`, inline: true },
-      { name: "Already Had Role", value: `${job.summary.alreadyHasRole}`, inline: true },
+      { name: roleCountFieldName, value: roleCountValue, inline: true },
       { name: "Not In Server / ETA", value: `${job.summary.notInServer} / ${formatDurationShort(etaMs)}`, inline: true },
       {
         name: "Sheet Breakdown",
@@ -623,7 +631,9 @@ const createSheetAppListPayload = (job, page = 0, { notice = null } = {}) => {
   const lines = pageTargets.length
     ? pageTargets.map((target, index) => {
         const mcPart = target.minecraftUsername ? ` | MC: \`${target.minecraftUsername}\`` : "";
-        return `${start + index + 1}. <@${target.userId}> — \`${target.discordUsername}\`${mcPart}`;
+        const rolePart =
+          job.status === "denied" && target.alreadyHasRole ? " *(will remove role)*" : "";
+        return `${start + index + 1}. <@${target.userId}> — \`${target.discordUsername}\`${mcPart}${rolePart}`;
       })
     : ["No applicants remain in this DM list."];
 
@@ -764,14 +774,38 @@ const createSheetAppJob = ({
   createdAt: Date.now()
 });
 
+const formatFailureList = (entries, maxLength = 950) => {
+  const lines = [];
+  let length = 0;
+  let shown = 0;
+
+  for (const entry of entries) {
+    const line = `- <@${entry.userId}> (${entry.detail})`;
+    if (length + line.length + 1 > maxLength) break;
+    lines.push(line);
+    length += line.length + 1;
+    shown += 1;
+  }
+
+  if (shown < entries.length) {
+    lines.push(`...(+${entries.length - shown} more)`);
+  }
+
+  return lines.join("\n");
+};
+
 const runSheetAppJob = async (job, channel, confirmedById) => {
   const startedAt = Date.now();
+  const isAccepted = job.status === "accepted";
   let roleAdded = 0;
+  let roleRemoved = 0;
   let roleAlreadyHad = 0;
   let roleFailed = 0;
   let dmSent = 0;
   let dmFailed = 0;
   let notFound = 0;
+  const dmFailedEntries = [];
+  const roleFailedEntries = [];
 
   const guild = await getClient()
     .guilds.fetch(job.guildId)
@@ -787,20 +821,52 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
     if (!member || member.user.bot) {
       notFound += 1;
     } else {
+      let roleOutcome = "Role: None";
       if (job.roleId) {
-        if (member.roles.cache.has(job.roleId)) {
-          roleAlreadyHad += 1;
-        } else {
+        if (isAccepted) {
+          if (member.roles.cache.has(job.roleId)) {
+            roleAlreadyHad += 1;
+            roleOutcome = "Role: Already had";
+          } else {
+            try {
+              await member.roles.add(
+                job.roleId,
+                `Sheet application (${job.status}) processed by ${confirmedById}`
+              );
+              roleAdded += 1;
+              roleOutcome = "Role: Added";
+            } catch (error) {
+              roleFailed += 1;
+              roleOutcome = "Role: Failed to add";
+              roleFailedEntries.push({
+                userId: member.id,
+                detail: `Add failed: ${truncateForEmbed(error.message || "Unknown error", 60)}`
+              });
+              console.error(`/checkapps role add failed for ${member.user.tag} (${member.id}):`, error);
+            }
+          }
+        } else if (member.roles.cache.has(job.roleId)) {
           try {
-            await member.roles.add(
+            await member.roles.remove(
               job.roleId,
               `Sheet application (${job.status}) processed by ${confirmedById}`
             );
-            roleAdded += 1;
+            roleRemoved += 1;
+            roleOutcome = "Role: Removed";
           } catch (error) {
             roleFailed += 1;
-            console.error(`/checkapps role add failed for ${member.user.tag} (${member.id}):`, error);
+            roleOutcome = "Role: Failed to remove";
+            roleFailedEntries.push({
+              userId: member.id,
+              detail: `Remove failed: ${truncateForEmbed(error.message || "Unknown error", 60)}`
+            });
+            console.error(
+              `/checkapps role remove failed for ${member.user.tag} (${member.id}):`,
+              error
+            );
           }
+        } else {
+          roleOutcome = "Role: Not held";
         }
       }
 
@@ -816,6 +882,14 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
         );
       } catch (error) {
         dmFailed += 1;
+        const dmReason =
+          error?.code === 50007
+            ? "DMs closed"
+            : truncateForEmbed(error?.message || "Unknown error", 60);
+        dmFailedEntries.push({
+          userId: member.id,
+          detail: `${roleOutcome} | ${dmReason}`
+        });
         console.error(`/checkapps DM failed for ${member.user.tag} (${member.id}):`, error);
       }
     }
@@ -828,21 +902,45 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
   const confirmer = await fetchUserSafe(confirmedById);
   const hasFailures = roleFailed > 0 || dmFailed > 0;
   const roleLabel = job.roleId ? `<@&${job.roleId}>` : "None (Denied — DM only)";
+  const roleActionField = isAccepted
+    ? { name: "Role Added", value: job.roleId ? `${roleAdded}` : "N/A", inline: true }
+    : { name: "Role Removed", value: job.roleId ? `${roleRemoved}` : "N/A", inline: true };
+  const failureFields = [];
+  if (dmFailedEntries.length) {
+    failureFields.push({
+      name: `Failed DMs (${dmFailedEntries.length})`,
+      value: formatFailureList(dmFailedEntries),
+      inline: false
+    });
+  }
+  if (roleFailedEntries.length) {
+    failureFields.push({
+      name: `Failed Role Updates (${roleFailedEntries.length})`,
+      value: formatFailureList(roleFailedEntries),
+      inline: false
+    });
+  }
+
   const finishedEmbed = createCoolEmbed({
     user: confirmer,
     title: "Sheet Applications Complete",
-    description: `Finished processing **${job.status === "accepted" ? "Accepted" : "Denied"}** applicants from the Google Sheet.`,
+    description: `Finished processing **${isAccepted ? "Accepted" : "Denied"}** applicants from the Google Sheet.`,
     color: hasFailures ? COLORS.warning : COLORS.success,
     thumbnail: config.rulesThumbnailUrl,
     fields: [
       { name: "Role", value: roleLabel, inline: true },
-      { name: "Role Added", value: job.roleId ? `${roleAdded}` : "N/A", inline: true },
-      { name: "Already Had Role", value: job.roleId ? `${roleAlreadyHad}` : "N/A", inline: true },
+      roleActionField,
+      {
+        name: isAccepted ? "Already Had Role" : "Role Action",
+        value: isAccepted ? (job.roleId ? `${roleAlreadyHad}` : "N/A") : "Removed if held",
+        inline: true
+      },
       { name: "DMs Sent", value: `${dmSent}`, inline: true },
       { name: "DMs Failed", value: `${dmFailed}`, inline: true },
       { name: "Role Failed / Left", value: `${roleFailed} / ${notFound}`, inline: true },
       { name: "Duration", value: formatDurationShort(Date.now() - startedAt), inline: true },
-      { name: "Confirmed By", value: `<@${confirmedById}>`, inline: true }
+      { name: "Confirmed By", value: `<@${confirmedById}>`, inline: true },
+      ...failureFields
     ]
   });
 
@@ -858,15 +956,17 @@ const runSheetAppJob = async (job, channel, confirmedById) => {
     description: `/checkapps (${job.status}) completed by <@${confirmedById}>`,
     fields: [
       { name: "Role", value: roleLabel, inline: true },
-      { name: "Role Added", value: job.roleId ? `${roleAdded}` : "N/A", inline: true },
+      roleActionField,
       { name: "DMs Sent", value: `${dmSent}`, inline: true },
       { name: "DMs Failed", value: `${dmFailed}`, inline: true },
-      { name: "Role Failed", value: `${roleFailed}`, inline: true }
+      { name: "Role Failed", value: `${roleFailed}`, inline: true },
+      ...failureFields
     ]
   });
 
   return {
     roleAdded,
+    roleRemoved,
     roleAlreadyHad,
     roleFailed,
     dmSent,

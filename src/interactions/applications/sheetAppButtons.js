@@ -127,7 +127,7 @@ module.exports = {
           embeds: [
             createCoolEmbed({
               user: interaction.user,
-              title: "Cannot Assign Role",
+              title: job.status === "accepted" ? "Cannot Assign Role" : "Cannot Remove Role",
               description:
                 "Check that I still have Manage Roles and that my highest role is above the target role.",
               color: COLORS.danger,

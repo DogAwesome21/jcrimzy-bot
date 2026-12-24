@@ -279,6 +279,7 @@ const parseSheetApplications = (csvText) => {
       groupedByUserId.set(userId, []);
     }
     groupedByUserId.get(userId).push({
+      rowNumber: rowIndex + 1,
       accepted,
       denied,
       discordUsername,
@@ -299,6 +300,7 @@ const parseSheetApplications = (csvText) => {
     if (acceptedRows.length) {
       entries.push({
         userId,
+        rowNumber: acceptedRows[acceptedRows.length - 1].rowNumber,
         status: "accepted",
         discordUsername:
           pickLatestField(acceptedRows, "discordUsername") ||
@@ -312,12 +314,33 @@ const parseSheetApplications = (csvText) => {
 
     if (conflictRows.length) {
       conflicting += 1;
+      const latestConflict = conflictRows[conflictRows.length - 1];
+      manualReview.push({
+        rowNumber: latestConflict.rowNumber,
+        userId,
+        username: formatDisplayUsername(
+          pickLatestField(conflictRows, "discordUsername") ||
+            pickLatestField(userRows, "discordUsername"),
+          pickLatestField(conflictRows, "minecraftUsername") ||
+            pickLatestField(userRows, "minecraftUsername")
+        ),
+        discordUsername:
+          pickLatestField(conflictRows, "discordUsername") ||
+          pickLatestField(userRows, "discordUsername"),
+        minecraftUsername:
+          pickLatestField(conflictRows, "minecraftUsername") ||
+          pickLatestField(userRows, "minecraftUsername"),
+        status: "conflict",
+        decisionLabel: "Conflict",
+        reason: "Both Accepted and Denied are checked"
+      });
       continue;
     }
 
     if (deniedRows.length) {
       entries.push({
         userId,
+        rowNumber: deniedRows[deniedRows.length - 1].rowNumber,
         status: "denied",
         discordUsername:
           pickLatestField(deniedRows, "discordUsername") ||
@@ -431,10 +454,7 @@ const collectSheetAppTargets = async (
   entries,
   { sheetKey, status, roleId, cacheRoleId, skipExisting, amount = null }
 ) => {
-  const membersFetched = await guild.members
-    .fetch()
-    .then(() => true)
-    .catch(() => false);
+  await guild.members.fetch().catch(() => false);
 
   const scopeRoleId = cacheRoleId || roleId;
   const acceptedIds = new Set(
@@ -443,6 +463,7 @@ const collectSheetAppTargets = async (
   const notifiedMap = sheetKey ? getSheetNotificationMap(guild.id, sheetKey) : {};
   const matched = entries.filter((entry) => entry.status === status);
   const eligible = [];
+  const manualReview = [];
   let notInServer = 0;
   let bots = 0;
   let alreadyHasRole = 0;
@@ -451,10 +472,29 @@ const collectSheetAppTargets = async (
   for (const entry of matched) {
     const member =
       guild.members.cache.get(entry.userId) ||
-      (membersFetched ? null : await guild.members.fetch(entry.userId).catch(() => null));
+      (await guild.members.fetch(entry.userId).catch(() => null));
 
     if (!member) {
       notInServer += 1;
+      const fetchedUser =
+        guild.client && guild.client.users && typeof guild.client.users.fetch === "function"
+          ? await guild.client.users.fetch(entry.userId).catch(() => null)
+          : null;
+      manualReview.push({
+        rowNumber: entry.rowNumber || "?",
+        userId: entry.userId,
+        username: formatDisplayUsername(
+          entry.discordUsername || fetchedUser?.tag || "",
+          entry.minecraftUsername
+        ),
+        discordUsername: entry.discordUsername || fetchedUser?.tag || "",
+        minecraftUsername: entry.minecraftUsername || "",
+        status: entry.status,
+        decisionLabel: entry.status === "accepted" ? "Accepted" : "Denied",
+        reason: fetchedUser
+          ? "Not in server (left or never joined)"
+          : "Unknown Discord ID (no Discord user found)"
+      });
       continue;
     }
 
@@ -502,7 +542,8 @@ const collectSheetAppTargets = async (
     bots,
     alreadyHasRole,
     hasRoleToRemove,
-    alreadyNotified
+    alreadyNotified,
+    manualReview
   };
 };
 
@@ -539,7 +580,8 @@ const createManualReviewEmbed = (manualReview, targetStatus) => {
   let shown = 0;
 
   for (const entry of sorted) {
-    const line = `- Row ${entry.rowNumber}: **${entry.username}** (${entry.decisionLabel}) — ${entry.reason} — **Needs manual review**`;
+    const idPart = entry.userId ? ` (\`${entry.userId}\`)` : "";
+    const line = `- Row ${entry.rowNumber}: **${entry.username}**${idPart} (${entry.decisionLabel}) — ${entry.reason} — **Needs manual review**`;
     if (length + line.length + 1 > 3800) break;
     lines.push(line);
     length += line.length + 1;

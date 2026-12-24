@@ -177,7 +177,10 @@ module.exports = {
       stats: parsed.stats
     });
 
-    const manualReviewEmbed = createManualReviewEmbed(parsed.manualReview, status);
+    const manualReviewEmbed = createManualReviewEmbed(
+      [...parsed.manualReview, ...summary.manualReview],
+      status
+    );
 
     if (!summary.targets.length) {
       const statusLabel = isAccepted ? "Accepted" : "Denied";

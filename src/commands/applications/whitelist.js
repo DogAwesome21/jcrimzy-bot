@@ -7,12 +7,91 @@ const { COLORS } = require("../../constants/colors");
 const { createWhitelistFromSheet } = require("../../features/applications/minecraftWhitelist");
 const { sendActionLog } = require("../../services/actionLog");
 const { createCoolEmbed } = require("../../utils/embeds");
-const { truncateForEmbed } = require("../../utils/text");
 
 const INCLUDE_LABELS = {
   all: "Every row in sheet",
   accepted: "Accepted only",
   not_denied: "All except Denied"
+};
+
+const formatUnresolvedLine = (entry) => {
+  if (entry.discordId && entry.discordUsername) {
+    return `- \`${entry.name}\` — <@${entry.discordId}> (\`${entry.discordUsername}\`)`;
+  }
+  if (entry.discordId) {
+    return `- \`${entry.name}\` — <@${entry.discordId}>`;
+  }
+  if (entry.discordUsername) {
+    return `- \`${entry.name}\` — \`${entry.discordUsername}\` (no valid Discord ID)`;
+  }
+  return `- \`${entry.name}\` — (from extra input)`;
+};
+
+const appendSectionLines = (lines, heading, entries, maxLength) => {
+  if (!entries.length) return { shown: 0, total: 0 };
+  let length = lines.join("\n").length;
+  const headerLine = heading;
+  if (length + headerLine.length + 2 > maxLength) {
+    return { shown: 0, total: entries.length };
+  }
+  if (lines.length) {
+    lines.push("");
+    length += 1;
+  }
+  lines.push(headerLine);
+  length += headerLine.length + 1;
+
+  let shown = 0;
+  for (const entry of entries) {
+    const line = formatUnresolvedLine(entry);
+    if (length + line.length + 1 > maxLength) break;
+    lines.push(line);
+    length += line.length + 1;
+    shown += 1;
+  }
+  return { shown, total: entries.length };
+};
+
+const createUnresolvedEmbed = (notFound, invalid) => {
+  if (!notFound.length && !invalid.length) return null;
+
+  const lines = [];
+  const notFoundStats = appendSectionLines(
+    lines,
+    `**Not Found on Mojang (${notFound.length}):**`,
+    notFound,
+    3800
+  );
+  const invalidStats = appendSectionLines(
+    lines,
+    `**Invalid Format (${invalid.length}):**`,
+    invalid,
+    3800
+  );
+
+  const remaining =
+    notFoundStats.total - notFoundStats.shown + (invalidStats.total - invalidStats.shown);
+  if (remaining > 0) {
+    lines.push(`...and ${remaining} more account(s) not shown.`);
+  }
+
+  return createCoolEmbed({
+    title: "Could Not Find Minecraft Accounts",
+    description: lines.join("\n"),
+    color: COLORS.warning,
+    thumbnail: config.rulesThumbnailUrl
+  });
+};
+
+const warmUnresolvedMembers = async (guild, entries) => {
+  const ids = [...new Set(entries.map((entry) => entry.discordId).filter(Boolean))].slice(0, 25);
+  await Promise.all(
+    ids.map((userId) =>
+      guild.members.cache.has(userId)
+        ? Promise.resolve()
+        : guild.members.fetch(userId).catch(() => null)
+    )
+  );
 };
 
 const data = new SlashCommandBuilder()
@@ -83,41 +162,27 @@ module.exports = {
       return;
     }
 
+    await warmUnresolvedMembers(interaction.guild, [...result.notFound, ...result.invalid]);
+    const unresolvedEmbed = createUnresolvedEmbed(result.notFound, result.invalid);
+
     if (!result.entries.length) {
+      const mainEmbed = createCoolEmbed({
+        user: interaction.user,
+        title: "No Valid Minecraft Accounts Found",
+        description: "No valid Minecraft usernames could be resolved into a whitelist file.",
+        color: COLORS.warning,
+        thumbnail: config.rulesThumbnailUrl,
+        fields: [
+          { name: "Sheet Filter", value: INCLUDE_LABELS[includeMode], inline: true },
+          { name: "From Sheet", value: `${result.sheetUsernamesCount}`, inline: true },
+          { name: "Extra Input", value: `${result.extraUsernamesCount}`, inline: true }
+        ]
+      });
+
       await interaction.editReply(
         withBrandAssets({
-          embeds: [
-            createCoolEmbed({
-              user: interaction.user,
-              title: "No Valid Minecraft Accounts Found",
-              description: "No valid Minecraft usernames could be resolved into a whitelist file.",
-              color: COLORS.warning,
-              thumbnail: config.rulesThumbnailUrl,
-              fields: [
-                { name: "Sheet Filter", value: INCLUDE_LABELS[includeMode], inline: true },
-                { name: "From Sheet", value: `${result.sheetUsernamesCount}`, inline: true },
-                { name: "Extra Input", value: `${result.extraUsernamesCount}`, inline: true },
-                ...(result.notFound.length
-                  ? [
-                      {
-                        name: "Not Found on Mojang",
-                        value: truncateForEmbed(result.notFound.join(", "), 1000),
-                        inline: false
-                      }
-                    ]
-                  : []),
-                ...(result.invalid.length
-                  ? [
-                      {
-                        name: "Invalid Usernames",
-                        value: truncateForEmbed(result.invalid.join(", "), 1000),
-                        inline: false
-                      }
-                    ]
-                  : [])
-              ]
-            })
-          ]
+          embeds: unresolvedEmbed ? [mainEmbed, unresolvedEmbed] : [mainEmbed],
+          allowedMentions: { parse: [] }
         })
       );
       return;
@@ -144,25 +209,11 @@ module.exports = {
       ]
     });
 
-    if (result.notFound.length) {
-      embed.addFields({
-        name: "Not Found on Mojang",
-        value: truncateForEmbed(result.notFound.join(", "), 1000),
-        inline: false
-      });
-    }
-    if (result.invalid.length) {
-      embed.addFields({
-        name: "Invalid Usernames",
-        value: truncateForEmbed(result.invalid.join(", "), 1000),
-        inline: false
-      });
-    }
-
     await interaction.editReply(
       withBrandAssets({
-        embeds: [embed],
-        files: [attachment]
+        embeds: unresolvedEmbed ? [embed, unresolvedEmbed] : [embed],
+        files: [attachment],
+        allowedMentions: { parse: [] }
       })
     );
 
@@ -175,7 +226,11 @@ module.exports = {
       fields: [
         { name: "Filter", value: INCLUDE_LABELS[includeMode], inline: true },
         { name: "Whitelisted", value: `${result.entries.length}`, inline: true },
-        { name: "Not Found / Invalid", value: `${result.notFound.length} / ${result.invalid.length}`, inline: true }
+        {
+          name: "Not Found / Invalid",
+          value: `${result.notFound.length} / ${result.invalid.length}`,
+          inline: true
+        }
       ]
     });
   }

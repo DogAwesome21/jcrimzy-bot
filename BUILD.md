@@ -203,7 +203,8 @@ CSV with Node's built-in `fetch` (no extra dependencies), optionally assign a ro
 - **Minecraft whitelist (`/whitelist`):** `src/commands/applications/whitelist.js` (`access: "owner"`) and
   `src/features/applications/minecraftWhitelist.js` pull Minecraft usernames from the Google Sheet (`accepted` by
   default, or `all` / `not_denied`) plus optional comma-separated `extra` usernames, look up official UUIDs via Mojang's
-  bulk API (`api.mojang.com/profiles/minecraft`), and attach a ready-to-use `whitelist.json` file.
+  bulk API (`api.mojang.com/profiles/minecraft`), attach a ready-to-use `whitelist.json` file, and list any unresolved
+  or invalid usernames alongside their Discord `@mention` and Discord username.
 
 ## Gambling module
 

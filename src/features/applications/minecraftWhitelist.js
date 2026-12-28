@@ -10,6 +10,7 @@ const {
 } = require("./sheetApplications");
 
 const MC_USERNAME_RE = /^[a-zA-Z0-9_]{1,16}$/;
+const SNOWFLAKE = /^\d{15,25}$/;
 const MOJANG_BULK_URL = "https://api.mojang.com/profiles/minecraft";
 const MOJANG_SINGLE_URL = "https://api.mojang.com/users/profiles/minecraft";
 const MOJANG_BATCH_SIZE = 10;
@@ -22,6 +23,11 @@ const formatDashedUuid = (rawId) => {
     .toLowerCase();
   if (!/^[0-9a-f]{32}$/.test(clean)) return null;
   return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}-${clean.slice(16, 20)}-${clean.slice(20)}`;
+};
+
+const extractDiscordIdValue = (raw) => {
+  const trimmed = String(raw || "").trim();
+  return SNOWFLAKE.test(trimmed) ? trimmed : null;
 };
 
 const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
@@ -39,6 +45,18 @@ const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
       header.includes("minecraft name") ||
       header === "minecraft" ||
       header === "ign"
+  );
+  const discordIdIndex = findColumnIndex(
+    headers,
+    (header) =>
+      header.includes("discord id") ||
+      header === "user id" ||
+      header === "userid" ||
+      header === "id"
+  );
+  const discordUserIndex = findColumnIndex(
+    headers,
+    (header) => header.includes("discord username") || header === "discord"
   );
   const acceptedIndex = findColumnIndex(
     headers,
@@ -73,6 +91,10 @@ const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
       continue;
     }
 
+    const discordId =
+      discordIdIndex !== -1 ? extractDiscordIdValue(cells[discordIdIndex]) : null;
+    const discordUsername =
+      discordUserIndex !== -1 ? String(cells[discordUserIndex] || "").trim() : "";
     const accepted = acceptedIndex !== -1 ? parseSheetFlag(cells[acceptedIndex]) : false;
     const denied = deniedIndex !== -1 ? parseSheetFlag(cells[deniedIndex]) : false;
     const lower = mcName.toLowerCase();
@@ -80,6 +102,10 @@ const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
     if (!byLowerName.has(lower)) {
       byLowerName.set(lower, {
         name: mcName,
+        discordId: null,
+        discordUsername: "",
+        acceptedDiscordId: null,
+        acceptedDiscordUsername: "",
         hasAccepted: false,
         hasDeniedOnly: false,
         hasOther: false
@@ -87,25 +113,44 @@ const extractSheetMinecraftUsernames = (csvText, includeMode = "accepted") => {
     }
 
     const record = byLowerName.get(lower);
-    if (accepted && !denied) record.hasAccepted = true;
-    else if (denied && !accepted) record.hasDeniedOnly = true;
-    else record.hasOther = true;
+    if (discordId) record.discordId = discordId;
+    if (discordUsername) record.discordUsername = discordUsername;
+
+    if (accepted && !denied) {
+      record.hasAccepted = true;
+      if (discordId) record.acceptedDiscordId = discordId;
+      if (discordUsername) record.acceptedDiscordUsername = discordUsername;
+    } else if (denied && !accepted) {
+      record.hasDeniedOnly = true;
+    } else {
+      record.hasOther = true;
+    }
   }
 
-  const usernames = [];
+  const items = [];
   for (const record of byLowerName.values()) {
-    if (includeMode === "accepted") {
-      if (record.hasAccepted) usernames.push(record.name);
-      continue;
-    }
-    if (includeMode === "not_denied") {
-      if (record.hasAccepted || record.hasOther) usernames.push(record.name);
-      continue;
-    }
-    usernames.push(record.name);
+    const include =
+      includeMode === "accepted"
+        ? record.hasAccepted
+        : includeMode === "not_denied"
+          ? record.hasAccepted || record.hasOther
+          : true;
+
+    if (!include) continue;
+
+    items.push({
+      name: record.name,
+      discordId: record.acceptedDiscordId || record.discordId || null,
+      discordUsername: record.acceptedDiscordUsername || record.discordUsername || ""
+    });
   }
 
-  return { usernames, totalRows, blankMc };
+  return {
+    items,
+    usernames: items.map((item) => item.name),
+    totalRows,
+    blankMc
+  };
 };
 
 const parseExtraUsernames = (rawExtra) => {
@@ -157,36 +202,65 @@ const lookupSingleMojangProfile = async (username) => {
   return { uuid, name: data.name };
 };
 
-const resolveMojangProfiles = async (rawUsernames) => {
-  const invalid = [];
-  const uniqueNames = [];
-  const seenLower = new Set();
+const normalizeCandidateItem = (raw) => {
+  if (raw && typeof raw === "object") {
+    return {
+      name: String(raw.name || "").trim(),
+      discordId: raw.discordId || null,
+      discordUsername: String(raw.discordUsername || "").trim()
+    };
+  }
+  return {
+    name: String(raw || "").trim(),
+    discordId: null,
+    discordUsername: ""
+  };
+};
 
-  for (const raw of rawUsernames) {
-    const clean = String(raw || "").trim();
-    if (!clean) continue;
-    if (!MC_USERNAME_RE.test(clean)) {
-      if (!seenLower.has(`invalid:${clean.toLowerCase()}`)) {
-        seenLower.add(`invalid:${clean.toLowerCase()}`);
-        invalid.push(clean);
+const resolveMojangProfiles = async (rawItems) => {
+  const invalidMap = new Map();
+  const validMap = new Map();
+
+  for (const raw of rawItems) {
+    const item = normalizeCandidateItem(raw);
+    if (!item.name) continue;
+    const lower = item.name.toLowerCase();
+
+    if (!MC_USERNAME_RE.test(item.name)) {
+      const existingInvalid = invalidMap.get(lower);
+      if (!existingInvalid) {
+        invalidMap.set(lower, item);
+      } else {
+        if (!existingInvalid.discordId && item.discordId) existingInvalid.discordId = item.discordId;
+        if (!existingInvalid.discordUsername && item.discordUsername) {
+          existingInvalid.discordUsername = item.discordUsername;
+        }
       }
       continue;
     }
-    const lower = clean.toLowerCase();
-    if (seenLower.has(lower)) continue;
-    seenLower.add(lower);
-    uniqueNames.push(clean);
+
+    const existingValid = validMap.get(lower);
+    if (!existingValid) {
+      validMap.set(lower, item);
+    } else {
+      if (!existingValid.discordId && item.discordId) existingValid.discordId = item.discordId;
+      if (!existingValid.discordUsername && item.discordUsername) {
+        existingValid.discordUsername = item.discordUsername;
+      }
+    }
   }
 
+  const uniqueItems = [...validMap.values()];
   const resolvedMap = new Map();
   const notFound = [];
 
-  for (let start = 0; start < uniqueNames.length; start += MOJANG_BATCH_SIZE) {
-    const batch = uniqueNames.slice(start, start + MOJANG_BATCH_SIZE);
+  for (let start = 0; start < uniqueItems.length; start += MOJANG_BATCH_SIZE) {
+    const batch = uniqueItems.slice(start, start + MOJANG_BATCH_SIZE);
+    const batchNames = batch.map((entry) => entry.name);
     const response = await fetchMojangJson(MOJANG_BULK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(batch)
+      body: JSON.stringify(batchNames)
     });
 
     if (response.ok) {
@@ -200,7 +274,7 @@ const resolveMojangProfiles = async (rawUsernames) => {
         }
       }
       for (const candidate of batch) {
-        if (!resolvedMap.has(candidate.toLowerCase())) {
+        if (!resolvedMap.has(candidate.name.toLowerCase())) {
           notFound.push(candidate);
         }
       }
@@ -208,7 +282,7 @@ const resolveMojangProfiles = async (rawUsernames) => {
     }
 
     for (const candidate of batch) {
-      const profile = await lookupSingleMojangProfile(candidate);
+      const profile = await lookupSingleMojangProfile(candidate.name);
       if (profile) {
         resolvedMap.set(profile.name.toLowerCase(), profile);
       } else {
@@ -218,26 +292,34 @@ const resolveMojangProfiles = async (rawUsernames) => {
   }
 
   const entries = [];
-  for (const name of uniqueNames) {
-    const entry = resolvedMap.get(name.toLowerCase());
+  for (const item of uniqueItems) {
+    const entry = resolvedMap.get(item.name.toLowerCase());
     if (entry) entries.push(entry);
   }
 
-  return { entries, invalid, notFound };
+  return {
+    entries,
+    invalid: [...invalidMap.values()],
+    notFound
+  };
 };
 
 const createWhitelistFromSheet = async ({ sheetInput, includeMode = "accepted", extraRaw = "" }) => {
   const { csvText } = await fetchSheetCsv(sheetInput);
   const sheetResult = extractSheetMinecraftUsernames(csvText, includeMode);
-  const extraUsernames = parseExtraUsernames(extraRaw);
-  const combined = [...sheetResult.usernames, ...extraUsernames];
+  const extraItems = parseExtraUsernames(extraRaw).map((name) => ({
+    name,
+    discordId: null,
+    discordUsername: ""
+  }));
+  const combined = [...sheetResult.items, ...extraItems];
   const resolved = await resolveMojangProfiles(combined);
 
   return {
     ...resolved,
     sheetTotalRows: sheetResult.totalRows,
-    sheetUsernamesCount: sheetResult.usernames.length,
-    extraUsernamesCount: extraUsernames.length,
+    sheetUsernamesCount: sheetResult.items.length,
+    extraUsernamesCount: extraItems.length,
     blankMc: sheetResult.blankMc,
     jsonText: JSON.stringify(resolved.entries, null, 2)
   };
